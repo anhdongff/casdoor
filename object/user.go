@@ -1033,6 +1033,15 @@ func UpdateUser(id string, user *User, columns []string, isAdmin bool) (bool, er
 		}
 	}
 
+	// Normalize the user's email addresses to lowercase
+	if user.Email != "" {
+		user.Email = strings.ToLower(user.Email)
+	}
+
+	if user.SecondaryEmail != "" {
+		user.SecondaryEmail = strings.ToLower(user.SecondaryEmail)
+	}
+
 	if len(columns) == 0 {
 		columns = GetDefaultUserUpdateColumns(isAdmin)
 	}
@@ -1279,6 +1288,14 @@ func AddUser(user *User, lang string) (bool, error) {
 	// Add the default user properties of the organization to the user if they are not already present
 	if organization.DefaultUserProperties != nil && len(user.Properties) == 0 {
 		user.Properties = organization.DefaultUserProperties
+	}
+
+	// Normalize the user's email addresses to lowercase
+	if user.Email != "" {
+		user.Email = strings.ToLower(user.Email)
+	}
+	if user.SecondaryEmail != "" {
+		user.SecondaryEmail = strings.ToLower(user.SecondaryEmail)
 	}
 
 	affected, err := ormer.Engine.Insert(user)

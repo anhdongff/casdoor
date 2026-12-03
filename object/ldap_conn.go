@@ -848,11 +848,21 @@ func GetExistEmailsGlobally(emails []string) ([]string, error) {
 	var existEmails []string
 	seen := make(map[string]struct{}, len(emails))
 
+	normalizedEmails := make([]string, 0, len(emails))
 	inputSet := make(map[string]struct{}, len(emails))
 	for _, e := range emails {
-		if e != "" {
-			inputSet[e] = struct{}{}
+		lower := strings.ToLower(strings.TrimSpace(e))
+		if lower == "" {
+			continue
 		}
+		if _, exists := inputSet[lower]; !exists {
+			inputSet[lower] = struct{}{}
+			normalizedEmails = append(normalizedEmails, lower)
+		}
+	}
+
+	if len(normalizedEmails) == 0 {
+		return existEmails, nil
 	}
 
 	// PostgreSQL only supports up to 65535 parameters per query, so we batch the emails
@@ -865,26 +875,27 @@ func GetExistEmailsGlobally(emails []string) ([]string, error) {
 	}
 
 	addIfMatched := func(addr string) {
-		if addr == "" {
+		lower := strings.ToLower(strings.TrimSpace(addr))
+		if lower == "" {
 			return
 		}
-		if _, ok := inputSet[addr]; !ok {
+		if _, ok := inputSet[lower]; !ok {
 			return
 		}
-		if _, dup := seen[addr]; dup {
+		if _, dup := seen[lower]; dup {
 			return
 		}
-		seen[addr] = struct{}{}
-		existEmails = append(existEmails, addr)
+		seen[lower] = struct{}{}
+		existEmails = append(existEmails, lower)
 	}
 
-	for i := 0; i < len(emails); i += batchSize {
+	for i := 0; i < len(normalizedEmails); i += batchSize {
 		end := i + batchSize
-		if end > len(emails) {
-			end = len(emails)
+		if end > len(normalizedEmails) {
+			end = len(normalizedEmails)
 		}
 
-		batch := emails[i:end]
+		batch := normalizedEmails[i:end]
 		if len(batch) == 0 {
 			continue
 		}

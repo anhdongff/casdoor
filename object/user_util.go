@@ -239,7 +239,7 @@ func HasUserByMultiFieldsGlobal(fields []string, value string) bool {
 			return false
 		}
 		conditions = append(conditions, fmt.Sprintf("%s = ?", strings.ToLower(util.CamelToSnakeCase(field))))
-		params = append(params, value)
+		params = append(params, strings.ToLower(value))
 	}
 	if len(conditions) == 0 {
 		return false
