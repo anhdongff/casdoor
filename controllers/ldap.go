@@ -25,7 +25,7 @@ import (
 type LdapResp struct {
 	// Groups []LdapRespGroup `json:"groups"`
 	Users      []object.LdapUser `json:"users"`
-	ExistUuids []string          `json:"existUuids"`
+	ExistUsers []object.User     `json:"existUsers"`
 }
 
 // type LdapRespGroup struct {
@@ -106,7 +106,7 @@ func (c *ApiController) GetLdapUsers() {
 	for i, user := range users {
 		uuids[i] = user.GetLdapUuid()
 	}
-	existUuids, err := object.GetExistUuids(ldapServer.Owner, uuids)
+	existUsers, err := object.GetExistUuidsWithBaseDN(ldapServer.BaseDn, uuids)
 	if err != nil {
 		c.ResponseError(err.Error())
 		return
@@ -114,7 +114,7 @@ func (c *ApiController) GetLdapUsers() {
 
 	resp := LdapResp{
 		Users:      object.AutoAdjustLdapUser(users),
-		ExistUuids: existUuids,
+		ExistUsers: existUsers,
 	}
 	c.ResponseOk(resp)
 }

@@ -844,6 +844,49 @@ func GetExistUuids(owner string, uuids []string) ([]string, error) {
 	return existUuids, nil
 }
 
+func BaseDNToMailDomain(baseDN string) string {
+	parts := strings.Split(baseDN, ",")
+	var dcParts []string
+
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if len(trimmed) >= 3 && strings.EqualFold(trimmed[:3], "dc=") {
+			value := strings.TrimSpace(trimmed[3:])
+			if value != "" {
+				dcParts = append(dcParts, value)
+			}
+		}
+	}
+
+	return strings.Join(dcParts, ".")
+}
+
+func GetExistUuidsWithBaseDN(baseDN string, uuids []string) ([]User, error) {
+	var existUsers []User
+	domain := BaseDNToMailDomain(baseDN)
+
+	// PostgreSQL only supports up to 65535 parameters per query, so we batch the uuids
+	const batchSize = 100
+	tableNamePrefix := conf.GetConfigString("tableNamePrefix")
+	for i := 0; i < len(uuids); i += batchSize {
+		end := i + batchSize
+		if end > len(uuids) {
+			end = len(uuids)
+		}
+		batch := uuids[i:end]
+
+		var batchUsers []User
+		err := ormer.Engine.Table(tableNamePrefix+"user").Where("email LIKE ?", "%"+domain+"%").Cols("ldap").
+			In("ldap", batch).Select("ldap, owner").Find(&batchUsers)
+		if err != nil {
+			return existUsers, err
+		}
+		existUsers = append(existUsers, batchUsers...)
+	}
+
+	return existUsers, nil
+}
+
 func GetExistEmailsGlobally(emails []string) ([]string, error) {
 	var existEmails []string
 	seen := make(map[string]struct{}, len(emails))

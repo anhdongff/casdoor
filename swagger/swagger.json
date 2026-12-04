@@ -6976,10 +6976,10 @@
             "title": "LdapResp",
             "type": "object",
             "properties": {
-                "existUuids": {
+                "existUsers": {
                     "type": "array",
                     "items": {
-                        "type": "string"
+                        "$ref": "#/definitions/object.User"
                     }
                 },
                 "users": {

@@ -21,6 +21,7 @@ export default function LdapSyncPage() {
   const navigate = useNavigate();
   const [users, setUsers] = React.useState<any[]>([]);
   const [existUuids, setExistUuids] = React.useState<string[]>([]);
+  const [existUsers, setExistUsers] = React.useState<any[]>([]);
   const [selected, setSelected] = React.useState<string[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [syncing, setSyncing] = React.useState(false);
@@ -32,7 +33,8 @@ export default function LdapSyncPage() {
       .then((res: any) => {
         if (res.status === "ok") {
           setUsers(res.data?.users ?? []);
-          setExistUuids(res.data?.existUuids ?? []);
+          setExistUsers(res.data?.existUsers ?? []);
+          setExistUuids(res.data?.existUsers?.map((u: any) => u.ldap) ?? []);
         } else {
           Setting.showMessage("error", res.msg);
         }
@@ -182,7 +184,7 @@ export default function LdapSyncPage() {
                         <div className="flex items-center justify-between gap-2">
                           <span>{user.cn}</span>
                           <Badge variant={exists ? "success" : "destructive"}>
-                            {i18next.t(exists ? "ldap:synced" : "ldap:unsynced")}
+                            {i18next.t(exists ? "ldap:synced" : "ldap:unsynced")}{!exists ? "" : (existUsers.find((u) => u.ldap == user.uid)?.owner == organizationName ? "" : " - " + (existUsers.find((u) => u.ldap == user.uid)?.owner || organizationName))}
                           </Badge>
                         </div>
                       </TableCell>
@@ -190,7 +192,7 @@ export default function LdapSyncPage() {
                         {user.uidNumber} /{" "}
                         {exists ? (
                           <Link
-                            to={`/users/${organizationName}/${user.uid}`}
+                            to={`/users/${existUsers.find((u) => u.ldap == user.uid)?.owner || organizationName}/${user.uid}`}
                             className="underline-offset-4 hover:underline"
                           >
                             {user.uid}
