@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/beego/beego/v2/core/logs"
 	"github.com/casdoor/casdoor/action"
 	"github.com/casdoor/casdoor/conf"
 	"github.com/casdoor/casdoor/edition"
@@ -75,6 +77,7 @@ type MarketplaceIntegration struct {
 type MarketplaceRevoked struct {
 	Id      string `json:"id"`
 	Version string `json:"version"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type MarketplaceIndex struct {
@@ -102,6 +105,8 @@ type IntegrationManifest struct {
 	Name        map[string]string       `json:"name"`
 	Variables   []*IntegrationVariable  `json:"variables"`
 	Permissions *IntegrationPermissions `json:"permissions"`
+	// the edition a paid integration is for
+	Edition string `json:"edition"`
 	// the files an admin downloads to install elsewhere, such as the plugin of an API gateway
 	Downloads []string `json:"downloads"`
 }
@@ -116,6 +121,9 @@ type IntegrationBundle struct {
 	baseUrl string
 	// a paid integration, whose files are downloaded with the license
 	isPaid bool
+	// installed from a file: the other files of the version were uploaded with the bundle
+	isLocal    bool
+	localFiles map[string][]byte
 }
 
 type BundleLicense struct {
@@ -124,8 +132,15 @@ type BundleLicense struct {
 }
 
 // fetch downloads another file of the version
-func (bundle *IntegrationBundle) fetch(path string) ([]byte, error) {
-	return fetchMarketplaceFileWithLicense(fmt.Sprintf("%s/%s", bundle.baseUrl, path), bundle.isPaid)
+func (bundle *IntegrationBundle) Fetch(path string) ([]byte, error) {
+	if bundle.isLocal {
+		data, ok := bundle.localFiles[path]
+		if !ok {
+			return nil, fmt.Errorf("choose %s together with bundle.json", path)
+		}
+		return data, nil
+	}
+	return FetchMarketplaceFileWithLicense(fmt.Sprintf("%s/%s", bundle.baseUrl, path), bundle.isPaid)
 }
 
 // actionFile is the action.json of an action: what it does and the module that does it
@@ -136,6 +151,9 @@ type actionFile struct {
 	Sha256 string `json:"sha256"`
 	// push only: the user field that holds the receiver
 	ReceiverField string `json:"receiverField"`
+	// idp only: the JavaScript module the sign-in page runs instead of going to an authorization page
+	Script       string `json:"script"`
+	ScriptSha256 string `json:"scriptSha256"`
 }
 
 // the kinds of actions this Casdoor runs, and the provider category each one creates on install ("" for none)
@@ -146,6 +164,10 @@ var actionKindCategories = map[string]string{
 	"syncer":             "",
 	"password-check":     "",
 	"password-migration": "",
+	"idp":                "OAuth",
+	"idv":                "ID Verification",
+	"cert":               "",
+	"import":             "",
 }
 
 type IntegrationInstallRequest struct {
@@ -159,6 +181,9 @@ type IntegrationInstallRequest struct {
 	// provider: the client the other identity provider issued
 	ClientId     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
+	// installing from a file instead of the Marketplace: the bundle.json and, for an action, its module in base64
+	Bundle string `json:"bundle"`
+	Module string `json:"module"`
 }
 
 type applicationTemplate struct {
@@ -166,6 +191,8 @@ type applicationTemplate struct {
 	GrantTypes       []string `json:"grantTypes"`
 	TokenFormat      string   `json:"tokenFormat"`
 	TokenGroupFormat string   `json:"tokenGroupFormat"`
+	// Agent makes the application the OAuth client of an AI agent of the same name, so its tokens carry the agent
+	Agent bool `json:"agent"`
 }
 
 type themeFields struct {
@@ -176,11 +203,13 @@ type themeFields struct {
 	FormSideHtml  string     `json:"formSideHtml"`
 	FooterHtml    string     `json:"footerHtml"`
 
-	FormBackgroundUrl       string `json:"formBackgroundUrl"`
-	FormBackgroundUrlMobile string `json:"formBackgroundUrlMobile"`
+	FormBackgroundUrl       string   `json:"formBackgroundUrl"`
+	FormBackgroundUrlMobile string   `json:"formBackgroundUrlMobile"`
+	FormBackgroundUrlDark   string   `json:"formBackgroundUrlDark"`
+	FormBackgroundUrls      []string `json:"formBackgroundUrls"`
 }
 
-var themeColumns = []string{"theme_data", "form_offset", "form_css", "form_css_mobile", "form_side_html", "footer_html", "form_background_url", "form_background_url_mobile"}
+var themeColumns = []string{"theme_data", "form_offset", "form_css", "form_css_mobile", "form_side_html", "footer_html", "form_background_url", "form_background_url_mobile", "form_background_url_dark", "form_background_urls"}
 
 var (
 	marketplaceIndexMutex sync.Mutex
@@ -189,9 +218,10 @@ var (
 )
 
 var (
-	variablePattern  = regexp.MustCompile(`\{\{\s*([a-zA-Z][a-zA-Z0-9]*)\s*\}\}`)
-	colorPattern     = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	installNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	variablePattern    = regexp.MustCompile(`\{\{\s*([a-zA-Z][a-zA-Z0-9]*)\s*\}\}`)
+	colorPattern       = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	installNameRegex   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+	integrationIdRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
 func getMarketplaceUrls() []string {
@@ -202,7 +232,7 @@ func getMarketplaceUrls() []string {
 	return []string{strings.TrimSuffix(marketplaceUrl, "/")}
 }
 
-func joinMarketplaceUrl(baseUrl string, path string) string {
+func JoinMarketplaceUrl(baseUrl string, path string) string {
 	if path == "" || strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
 		return path
 	}
@@ -222,7 +252,7 @@ func GetMarketplaceIndex(refresh bool) (*MarketplaceIndex, error) {
 	var data []byte
 	var err error
 	for _, baseUrl = range getMarketplaceUrls() {
-		data, err = fetchMarketplaceFile(baseUrl + "/index.json")
+		data, err = FetchMarketplaceFile(baseUrl + "/index.json")
 		if err == nil {
 			break
 		}
@@ -239,9 +269,9 @@ func GetMarketplaceIndex(refresh bool) (*MarketplaceIndex, error) {
 
 	index.BaseUrl = baseUrl
 	for _, item := range index.Integrations {
-		item.Logo = joinMarketplaceUrl(baseUrl, item.Logo)
+		item.Logo = JoinMarketplaceUrl(baseUrl, item.Logo)
 		for i, screenshot := range item.Screenshots {
-			item.Screenshots[i] = joinMarketplaceUrl(baseUrl, screenshot)
+			item.Screenshots[i] = JoinMarketplaceUrl(baseUrl, screenshot)
 		}
 	}
 	mergePaidIntegrations(index)
@@ -253,13 +283,25 @@ func GetMarketplaceIndex(refresh bool) (*MarketplaceIndex, error) {
 
 // GetMarketplaceIndexForLanguage leaves out the integrations of the Chinese Marketplace, such as sign-in with
 // platforms only used in China, unless the admin uses Casdoor in Chinese.
+// It is what the Marketplace page shows, so it also reads the versions withdrawn right now from the Marketplace server.
 func GetMarketplaceIndexForLanguage(refresh bool, lang string) (*MarketplaceIndex, error) {
 	index, err := GetMarketplaceIndex(refresh)
-	if err != nil || strings.HasPrefix(lang, "zh") {
-		return index, err
+	if err != nil {
+		return nil, err
 	}
+	refreshMarketplaceStatus()
 
 	res := *index
+	res.Revoked = append([]*MarketplaceRevoked{}, index.Revoked...)
+	for _, revoked := range getMarketplaceServerRevoked() {
+		if findRevoked(index.Revoked, revoked.Id, revoked.Version) == nil {
+			res.Revoked = append(res.Revoked, revoked)
+		}
+	}
+	if strings.HasPrefix(lang, "zh") {
+		return &res, nil
+	}
+
 	res.Integrations = []*MarketplaceIntegration{}
 	for _, item := range index.Integrations {
 		if item.Region != "cn" {
@@ -283,25 +325,44 @@ func GetMarketplaceIntegration(id string) (*MarketplaceIntegration, error) {
 	return nil, fmt.Errorf("the integration: %s is not in the Marketplace", id)
 }
 
-func isIntegrationRevoked(index *MarketplaceIndex, id string, version string) bool {
-	for _, revoked := range index.Revoked {
+func findRevoked(list []*MarketplaceRevoked, id string, version string) *MarketplaceRevoked {
+	for _, revoked := range list {
 		if revoked.Id == id && (revoked.Version == "" || revoked.Version == version) {
-			return true
+			return revoked
 		}
 	}
-	return false
+	return nil
 }
 
-func getIntegrationBundle(item *MarketplaceIntegration, version string) (*IntegrationBundle, string, error) {
+// getIntegrationRevoked returns the withdrawal of a version in the index or, as of the last time the Marketplace page
+// was opened, on the Marketplace server, or nil when it is not withdrawn
+func getIntegrationRevoked(index *MarketplaceIndex, id string, version string) *MarketplaceRevoked {
+	revoked := findRevoked(getMarketplaceServerRevoked(), id, version)
+	if revoked == nil {
+		revoked = findRevoked(index.Revoked, id, version)
+	}
+	return revoked
+}
+
+// getIntegrationBundle downloads the bundle of a version and checks it. It first checks with the Marketplace server
+// that the version is still published and what checksum the bundle must have, and downloads the bundle from the server
+// when the CDN copy does not have it. For an install, it also returns the version it checked with the server, or ""
+// when it did not; otherwise it is an admin opening the integration in the Marketplace page.
+func GetIntegrationBundle(item *MarketplaceIntegration, version string, forInstall bool) (*IntegrationBundle, string, string, error) {
 	index, err := GetMarketplaceIndex(false)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if version == "" {
 		version = item.Latest
 	}
-	if isIntegrationRevoked(index, item.Id, version) {
-		return nil, "", fmt.Errorf("the integration: %s %s has been withdrawn from the Marketplace", item.Id, version)
+	// the official Marketplace server, when it can be reached, says itself whether the version is withdrawn
+	var revokedErr error
+	if revoked := getIntegrationRevoked(index, item.Id, version); revoked != nil {
+		revokedErr = fmt.Errorf("the integration: %s %s has been withdrawn from the Marketplace", item.Id, version)
+		if revoked.Reason != "" {
+			revokedErr = fmt.Errorf("%w: %s", revokedErr, revoked.Reason)
+		}
 	}
 
 	var marketplaceVersion *MarketplaceVersion
@@ -310,37 +371,77 @@ func getIntegrationBundle(item *MarketplaceIntegration, version string) (*Integr
 			marketplaceVersion = v
 		}
 	}
+	if revokedErr != nil && (marketplaceVersion == nil || !isOfficialMarketplace(item)) {
+		return nil, "", "", revokedErr
+	}
 	if marketplaceVersion == nil {
-		return nil, "", fmt.Errorf("the integration: %s has no version %s", item.Id, version)
+		return nil, "", "", fmt.Errorf("the integration: %s has no version %s", item.Id, version)
 	}
 
 	baseUrl := index.BaseUrl
 	if item.BaseUrl != "" {
 		baseUrl = item.BaseUrl
 	}
-	bundleUrl := joinMarketplaceUrl(baseUrl, marketplaceVersion.Url)
-	data, err := fetchMarketplaceFileWithLicense(bundleUrl, item.Edition != "")
-	if err != nil {
-		return nil, "", err
+	expectedSha256 := marketplaceVersion.Sha256
+	var meta *MarketplaceVersionMeta
+	serverUrl := ""
+	checkedVersion := ""
+	if isOfficialMarketplace(item) {
+		step := marketplaceStepView
+		if forInstall {
+			step = ""
+		}
+		meta, serverUrl = getMarketplaceVersionMeta(item, marketplaceVersion, step)
+		if meta != nil && forInstall {
+			checkedVersion = version
+		}
+		if meta != nil {
+			if meta.Status == "Revoked" {
+				if meta.Reason != "" {
+					return nil, "", checkedVersion, IntegrationRevokedError{fmt.Errorf("the integration: %s %s has been withdrawn from the Marketplace: %s", item.Id, version, meta.Reason)}
+				}
+				return nil, "", checkedVersion, IntegrationRevokedError{fmt.Errorf("the integration: %s %s has been withdrawn from the Marketplace", item.Id, version)}
+			}
+			if meta.Sha256 != "" {
+				expectedSha256 = meta.Sha256
+			}
+		}
+	}
+	if meta == nil && revokedErr != nil {
+		return nil, "", "", revokedErr
 	}
 
-	hash := sha256.Sum256(data)
-	if !strings.EqualFold(hex.EncodeToString(hash[:]), marketplaceVersion.Sha256) {
-		return nil, "", fmt.Errorf("the checksum of %s %s does not match the Marketplace index", item.Id, version)
+	bundleUrl := JoinMarketplaceUrl(baseUrl, marketplaceVersion.Url)
+	data, err := FetchMarketplaceFileWithLicense(bundleUrl, item.Edition != "")
+	if err == nil && !isSha256(data, expectedSha256) && meta != nil && baseUrl != serverUrl {
+		// the CDN copy is stale or not what was published, the Marketplace server has the published one
+		bundleUrl = JoinMarketplaceUrl(serverUrl, marketplaceVersion.Url)
+		data, err = FetchMarketplaceFileWithLicense(bundleUrl, item.Edition != "")
+	}
+	if err != nil {
+		return nil, "", checkedVersion, err
+	}
+	if !isSha256(data, expectedSha256) {
+		return nil, "", checkedVersion, fmt.Errorf("the checksum of %s %s does not match the Marketplace index", item.Id, version)
 	}
 
 	bundle := &IntegrationBundle{}
 	err = json.Unmarshal(data, bundle)
 	if err != nil {
-		return nil, "", err
+		return nil, "", checkedVersion, err
 	}
 	if bundle.Manifest == nil || bundle.Manifest.Id != item.Id || bundle.Manifest.Type != item.Type || bundle.Manifest.Version != version {
-		return nil, "", fmt.Errorf("the bundle of %s %s does not match the Marketplace index", item.Id, version)
+		return nil, "", checkedVersion, fmt.Errorf("the bundle of %s %s does not match the Marketplace index", item.Id, version)
 	}
 	bundle.baseUrl = bundleUrl[:strings.LastIndex(bundleUrl, "/")]
 	bundle.isPaid = item.Edition != ""
 
-	return bundle, string(data), nil
+	return bundle, string(data), checkedVersion, nil
+}
+
+func isSha256(data []byte, expected string) bool {
+	hash := sha256.Sum256(data)
+	return strings.EqualFold(hex.EncodeToString(hash[:]), expected)
 }
 
 // GetMarketplaceBundle returns the manifest and content files of an integration version, checked against the index.
@@ -350,11 +451,87 @@ func GetMarketplaceBundle(id string, version string) (json.RawMessage, error) {
 		return nil, err
 	}
 
-	_, bundleText, err := getIntegrationBundle(item, version)
+	_, bundleText, _, err := GetIntegrationBundle(item, version, false)
 	if err != nil {
 		return nil, err
 	}
 	return json.RawMessage(bundleText), nil
+}
+
+// GetInstallIntegrationType returns the type of the integration a request installs
+func GetInstallIntegrationType(req *IntegrationInstallRequest) (string, error) {
+	if req.Bundle != "" {
+		bundle, err := parseLocalBundle(req.Bundle)
+		if err != nil {
+			return "", err
+		}
+		return bundle.Manifest.Type, nil
+	}
+
+	item, err := GetMarketplaceIntegration(req.IntegrationId)
+	if err != nil {
+		return "", err
+	}
+	return item.Type, nil
+}
+
+func parseLocalBundle(text string) (*IntegrationBundle, error) {
+	bundle := &IntegrationBundle{}
+	err := json.Unmarshal([]byte(text), bundle)
+	manifest := bundle.Manifest
+	if err != nil || manifest == nil || !integrationIdRegex.MatchString(manifest.Id) || manifest.Version == "" {
+		return nil, fmt.Errorf("the file is not the bundle.json of an integration")
+	}
+	if bundle.License != nil {
+		return nil, fmt.Errorf("the integration: %s was downloaded with the license of a Casdoor, install it from the Marketplace", manifest.Id)
+	}
+	return bundle, nil
+}
+
+// getLocalIntegration reads an integration that isn't in the Marketplace, such as one written for this Casdoor
+// alone, from the bundle.json its build wrote and, for an action, the module next to it
+func getLocalIntegration(req *IntegrationInstallRequest) (*MarketplaceIntegration, *IntegrationBundle, error) {
+	bundle, err := parseLocalBundle(req.Bundle)
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest := bundle.Manifest
+
+	// the paid integrations of the Marketplace need the license however they are installed
+	index, err := GetMarketplaceIndex(false)
+	if err == nil {
+		for _, item := range index.Integrations {
+			if item.Id == manifest.Id && item.Edition != "" {
+				err = edition.Require(item.Edition, edition.FeaturePaidIntegrations)
+				if err != nil {
+					return nil, nil, fmt.Errorf("%s: %w", item.Id, err)
+				}
+			}
+		}
+	}
+
+	bundle.isLocal = true
+	bundle.localFiles = map[string][]byte{}
+	if manifest.Type == "action" && req.Module != "" {
+		file, err := getActionFile(bundle)
+		if err != nil {
+			return nil, nil, err
+		}
+		module, err := base64.StdEncoding.DecodeString(req.Module)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the module of the action is not valid base64")
+		}
+		bundle.localFiles[file.Module] = module
+	}
+
+	item := &MarketplaceIntegration{
+		Id:          manifest.Id,
+		Type:        manifest.Type,
+		Name:        manifest.Name,
+		Description: map[string]string{},
+		Latest:      manifest.Version,
+	}
+	return item, bundle, nil
 }
 
 func getIntegrationVariables(bundle *IntegrationBundle, input map[string]string) (map[string]string, error) {
@@ -480,6 +657,15 @@ func installAppIntegration(integration *Integration, bundle *IntegrationBundle, 
 	if existing != nil {
 		return fmt.Errorf("an application named %s already exists, choose another name", integration.Name)
 	}
+	if template.Agent {
+		existingAgent, err := getAgent(integration.Owner, integration.Name)
+		if err != nil {
+			return err
+		}
+		if existingAgent != nil {
+			return fmt.Errorf("an agent named %s already exists, choose another name", integration.Name)
+		}
+	}
 
 	grantTypes := template.GrantTypes
 	if len(grantTypes) == 0 {
@@ -524,6 +710,21 @@ func installAppIntegration(integration *Integration, bundle *IntegrationBundle, 
 	}
 
 	integration.Application = application.Name
+
+	if template.Agent {
+		agent := &Agent{
+			Owner:       integration.Owner,
+			Name:        integration.Name,
+			CreatedTime: util.GetCurrentTime(),
+			DisplayName: integration.DisplayName,
+			Url:         variables["appUrl"],
+			Application: application.Name,
+		}
+		_, err = AddAgent(agent)
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -610,6 +811,9 @@ func getActionFile(bundle *IntegrationBundle) (*actionFile, error) {
 	if file.Module == "" || strings.ContainsAny(file.Module, "/\\") || file.Sha256 == "" {
 		return nil, fmt.Errorf("the action.json of the action has no valid module")
 	}
+	if file.Script != "" && (file.Kind != "idp" || strings.ContainsAny(file.Script, "/\\") || !strings.HasSuffix(file.Script, ".js") || file.ScriptSha256 == "") {
+		return nil, fmt.Errorf("the action.json of the action has no valid script")
+	}
 	return file, nil
 }
 
@@ -619,7 +823,7 @@ func installActionIntegration(integration *Integration, bundle *IntegrationBundl
 		return err
 	}
 
-	module, err := bundle.fetch(file.Module)
+	module, err := bundle.Fetch(file.Module)
 	if err != nil {
 		return err
 	}
@@ -633,7 +837,26 @@ func installActionIntegration(integration *Integration, bundle *IntegrationBundl
 	}
 
 	integration.Kind = file.Kind
-	integration.Module = base64.StdEncoding.EncodeToString(module)
+	integration.Wasm = module
+
+	// the provider below is checked against the edition of the integration, which is saved only after it
+	if integration.LicenseId != "" && bundle.Manifest != nil && bundle.Manifest.Edition != "" {
+		installingActionEditions.Store(integration.GetId(), bundle.Manifest.Edition)
+		defer installingActionEditions.Delete(integration.GetId())
+	}
+
+	if file.Script != "" {
+		var script []byte
+		script, err = bundle.Fetch(file.Script)
+		if err != nil {
+			return err
+		}
+		hash = sha256.Sum256(script)
+		if !strings.EqualFold(hex.EncodeToString(hash[:]), file.ScriptSha256) {
+			return fmt.Errorf("the checksum of %s does not match the action", file.Script)
+		}
+		integration.Script = string(script)
+	}
 
 	// the syncers and the security settings of the organization pick these actions themselves
 	category := actionKindCategories[file.Kind]
@@ -675,19 +898,50 @@ func installActionIntegration(integration *Integration, bundle *IntegrationBundl
 	return nil
 }
 
+// GetActionScript returns the sign-in script of the action a provider of type Plugin runs, "" when it has none
+func GetActionScript(owner string, name string) (string, error) {
+	integration, err := getIntegration(owner, name)
+	if err != nil || integration == nil || integration.Type != "action" {
+		return "", err
+	}
+	return integration.Script, nil
+}
+
+// the editions of the paid actions being installed, by integration ID
+var installingActionEditions sync.Map
+
+// GetActionEdition returns the edition a paid action downloaded with the license was published for, "" for any other
+func GetActionEdition(owner string, name string) (string, error) {
+	if value, ok := installingActionEditions.Load(util.GetId(owner, name)); ok {
+		return value.(string), nil
+	}
+	integration, err := getIntegration(owner, name)
+	if err != nil || integration == nil || integration.LicenseId == "" {
+		return "", err
+	}
+	bundle := &IntegrationBundle{}
+	if err = json.Unmarshal([]byte(integration.Bundle), bundle); err != nil || bundle.Manifest == nil {
+		return "", err
+	}
+	return bundle.Manifest.Edition, nil
+}
+
 // getActionModule returns the module and allowed hosts of the action a provider of type Plugin runs.
 func getActionModule(owner string, name string) ([]byte, []string, error) {
 	integration, err := getIntegration(owner, name)
 	if err != nil {
 		return nil, nil, err
 	}
-	if integration == nil || integration.Type != "action" || integration.Module == "" {
+	if integration == nil || integration.Type != "action" || (len(integration.Wasm) == 0 && integration.Module == "") {
 		return nil, nil, fmt.Errorf("the action: %s is not installed in %s", name, owner)
 	}
 
-	module, err := base64.StdEncoding.DecodeString(integration.Module)
-	if err != nil {
-		return nil, nil, err
+	module := integration.Wasm
+	if len(module) == 0 {
+		module, err = base64.StdEncoding.DecodeString(integration.Module)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	bundle := &IntegrationBundle{}
@@ -702,29 +956,28 @@ func getActionModule(owner string, name string) ([]byte, []string, error) {
 	return module, hosts, nil
 }
 
-func installThemeIntegration(integration *Integration, item *MarketplaceIntegration, bundle *IntegrationBundle, variables map[string]string, req *IntegrationInstallRequest, isGlobalAdmin bool, lang string) error {
+// installThemeIntegration returns the themes the application already had, which the new theme replaces:
+// their records are deleted once the new one is saved, and the new one keeps the look from before them.
+func installThemeIntegration(integration *Integration, item *MarketplaceIntegration, bundle *IntegrationBundle, variables map[string]string, req *IntegrationInstallRequest, isGlobalAdmin bool, lang string) ([]*Integration, error) {
 	if req.Application == "" {
-		return fmt.Errorf("choose the application to apply the theme to")
+		return nil, fmt.Errorf("choose the application to apply the theme to")
 	}
 
 	application, err := getIntegrationApplication(integration.Owner, req.Application, isGlobalAdmin)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	installed := []*Integration{}
-	err = ormer.Engine.Find(&installed, &Integration{Type: "theme", Application: application.Name})
+	err = ormer.Engine.Asc("created_time").Find(&installed, &Integration{Type: "theme", Application: application.Name})
 	if err != nil {
-		return err
-	}
-	if len(installed) > 0 {
-		return fmt.Errorf("the application: %s already has the theme: %s, uninstall it first", application.Name, installed[0].Name)
+		return nil, err
 	}
 
 	theme := themeFields{}
 	err = renderIntegrationFile(bundle, "theme.json", variables, &theme)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// refuse the theme by its own name, before the application's save refuses it by field
@@ -733,34 +986,46 @@ func installThemeIntegration(integration *Integration, item *MarketplaceIntegrat
 		isSafe := isCssSafeFor(theme.FormCss, prefixes) && isCssSafeFor(theme.FormCssMobile, prefixes) &&
 			isHtmlSafeFor(theme.FormSideHtml, prefixes) && isHtmlSafeFor(theme.FooterHtml, prefixes)
 		if !isSafe {
-			return fmt.Errorf("the theme: %s uses HTML or loads files that this Casdoor only lets a global admin set", item.Id)
+			return nil, fmt.Errorf("the theme: %s uses HTML or loads files that this Casdoor only lets a global admin set", item.Id)
 		}
 	}
 
-	backup, err := json.Marshal(themeFields{
-		ThemeData:     application.ThemeData,
-		FormOffset:    application.FormOffset,
-		FormCss:       application.FormCss,
-		FormCssMobile: application.FormCssMobile,
-		FormSideHtml:  application.FormSideHtml,
-		FooterHtml:    application.FooterHtml,
+	backup := ""
+	for _, old := range installed {
+		if old.Backup != "" {
+			backup = old.Backup
+			break
+		}
+	}
+	if backup == "" {
+		data, err := json.Marshal(themeFields{
+			ThemeData:     application.ThemeData,
+			FormOffset:    application.FormOffset,
+			FormCss:       application.FormCss,
+			FormCssMobile: application.FormCssMobile,
+			FormSideHtml:  application.FormSideHtml,
+			FooterHtml:    application.FooterHtml,
 
-		FormBackgroundUrl:       application.FormBackgroundUrl,
-		FormBackgroundUrlMobile: application.FormBackgroundUrlMobile,
-	})
-	if err != nil {
-		return err
+			FormBackgroundUrl:       application.FormBackgroundUrl,
+			FormBackgroundUrlMobile: application.FormBackgroundUrlMobile,
+			FormBackgroundUrlDark:   application.FormBackgroundUrlDark,
+			FormBackgroundUrls:      application.FormBackgroundUrls,
+		})
+		if err != nil {
+			return nil, err
+		}
+		backup = string(data)
 	}
 
 	setApplicationTheme(application, &theme)
 	_, err = UpdateApplication(application.GetId(), application, isGlobalAdmin, lang, themeColumns)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	integration.Application = application.Name
-	integration.Backup = string(backup)
-	return nil
+	integration.Backup = backup
+	return installed, nil
 }
 
 func setApplicationTheme(application *Application, theme *themeFields) {
@@ -772,6 +1037,8 @@ func setApplicationTheme(application *Application, theme *themeFields) {
 	application.FooterHtml = theme.FooterHtml
 	application.FormBackgroundUrl = theme.FormBackgroundUrl
 	application.FormBackgroundUrlMobile = theme.FormBackgroundUrlMobile
+	application.FormBackgroundUrlDark = theme.FormBackgroundUrlDark
+	application.FormBackgroundUrls = theme.FormBackgroundUrls
 }
 
 // InstallIntegration downloads an integration from the Marketplace, checks it against the index and creates
@@ -797,27 +1064,55 @@ func InstallIntegration(req *IntegrationInstallRequest, isGlobalAdmin bool, host
 		return nil, fmt.Errorf("an integration named %s is already installed in %s", req.Name, req.Owner)
 	}
 
-	item, err := GetMarketplaceIntegration(req.IntegrationId)
-	if err != nil {
-		return nil, err
-	}
-	// e.g. the templates of Chinese office systems need a commercial edition license
-	if item.Edition != "" {
-		if err = edition.Require(item.Edition, edition.FeaturePaidIntegrations); err != nil {
-			return nil, fmt.Errorf("%s: %w", item.Id, err)
+	var item *MarketplaceIntegration
+	var bundle *IntegrationBundle
+	var bundleText string
+	checkedVersion := ""
+	source := ""
+	// once the Marketplace server has checked the version, it is told how the install ended
+	fail := func(stage string, err error) (*Integration, error) {
+		if checkedVersion != "" {
+			ReadMarketplaceVersionMetaStep(item.Id, checkedVersion, item.Edition != "", MarketplaceStepFailed, stage)
 		}
-	}
-
-	bundle, bundleText, err := getIntegrationBundle(item, req.Version)
-	if err != nil {
 		return nil, err
+	}
+	if req.Bundle != "" {
+		// it runs on this Casdoor without the review of the Marketplace, so only who runs Casdoor decides
+		if !isGlobalAdmin {
+			return nil, fmt.Errorf("only a global admin can install an integration from a file")
+		}
+		item, bundle, err = getLocalIntegration(req)
+		if err != nil {
+			return nil, err
+		}
+		bundleText = req.Bundle
+		source = "file"
+	} else {
+		item, err = GetMarketplaceIntegration(req.IntegrationId)
+		if err != nil {
+			return nil, err
+		}
+		// e.g. the templates of Chinese office systems need a commercial edition license
+		if item.Edition != "" {
+			if err = edition.Require(item.Edition, edition.FeaturePaidIntegrations); err != nil {
+				return nil, fmt.Errorf("%s: %w", item.Id, err)
+			}
+		}
+
+		bundle, bundleText, checkedVersion, err = GetIntegrationBundle(item, req.Version, true)
+		if err != nil {
+			if errors.As(err, &IntegrationRevokedError{}) {
+				return fail(InstallStageRevoked, err)
+			}
+			return fail(InstallStageDownload, err)
+		}
 	}
 
 	variables, err := getIntegrationVariables(bundle, req.Variables)
 	if err != nil {
-		return nil, err
+		return fail(installStageVariables, err)
 	}
-	_, originBackend := getOriginFromHost(host)
+	_, originBackend := GetOriginFromHost(host)
 	variables["casdoorUrl"] = originBackend
 
 	displayName := bundle.Manifest.Name["en"]
@@ -832,6 +1127,7 @@ func InstallIntegration(req *IntegrationInstallRequest, isGlobalAdmin bool, host
 		UpdatedTime:   util.GetCurrentTime(),
 		DisplayName:   displayName,
 		IntegrationId: item.Id,
+		Source:        source,
 		Type:          item.Type,
 		Version:       bundle.Manifest.Version,
 		Logo:          item.Logo,
@@ -842,27 +1138,53 @@ func InstallIntegration(req *IntegrationInstallRequest, isGlobalAdmin bool, host
 		integration.LicenseId = bundle.License.Id
 	}
 
+	var replaced []*Integration
 	switch item.Type {
 	case "app":
 		err = installAppIntegration(integration, bundle, variables, lang)
 	case "provider":
 		err = installProviderIntegration(integration, bundle, variables, req, isGlobalAdmin, lang)
 	case "theme":
-		err = installThemeIntegration(integration, item, bundle, variables, req, isGlobalAdmin, lang)
+		replaced, err = installThemeIntegration(integration, item, bundle, variables, req, isGlobalAdmin, lang)
 	case "action":
 		err = installActionIntegration(integration, bundle, req)
 	default:
 		err = fmt.Errorf("integrations of type: %s cannot be installed yet", item.Type)
 	}
 	if err != nil {
-		return nil, err
+		return fail(installStageCreate, err)
 	}
 
 	_, err = addIntegration(integration)
 	if err != nil {
-		return nil, err
+		// otherwise the provider or application it created stays behind and blocks installing it again
+		undoErr := undoIntegration(integration, isGlobalAdmin, lang)
+		if undoErr != nil {
+			logs.Warn("failed to undo the integration %s that could not be saved: %v", integration.GetId(), undoErr)
+		}
+		return fail(installStageSave, fmt.Errorf("the integration was downloaded but could not be saved to the database of this Casdoor, try again later or ask its administrator: %w", err))
+	}
+	if checkedVersion != "" {
+		ReadMarketplaceVersionMetaStep(item.Id, checkedVersion, item.Edition != "", MarketplaceStepInstalled, "")
+	}
+
+	for _, old := range replaced {
+		affected, err := deleteIntegration(old)
+		if err != nil {
+			logs.Warn("failed to remove the replaced theme %s: %v", old.GetId(), err)
+		} else if affected {
+			readUninstalledStep(old)
+		}
 	}
 	return integration, nil
+}
+
+// readUninstalledStep tells the Marketplace server only about what it checked when installing: not files or a catalog of one's own
+func readUninstalledStep(integration *Integration) {
+	isFromMarketplace := integration.Source == "" && (integration.LicenseId != "" || conf.GetConfigString("marketplaceUrl") == "")
+	if isFromMarketplace {
+		ReadMarketplaceVersionMetaStep(integration.IntegrationId, integration.Version, integration.LicenseId != "", marketplaceStepUninstalled, "")
+	}
 }
 
 // UninstallIntegration deletes what the integration created, or restores the theme it replaced.
@@ -875,11 +1197,29 @@ func UninstallIntegration(integration *Integration, isGlobalAdmin bool, lang str
 		return false, nil
 	}
 
+	err = undoIntegration(integration, isGlobalAdmin, lang)
+	if err != nil {
+		return false, err
+	}
+
+	affected, err := deleteIntegration(integration)
+	if err != nil {
+		return false, err
+	}
+	if affected {
+		readUninstalledStep(integration)
+	}
+	return affected, nil
+}
+
+// undoIntegration deletes the application or provider the integration created, or restores the theme it replaced
+func undoIntegration(integration *Integration, isGlobalAdmin bool, lang string) error {
+	var err error
 	var application *Application
 	if integration.Application != "" {
 		application, err = getApplication("admin", integration.Application)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if application != nil && application.Organization != integration.Owner {
 			application = nil
@@ -889,7 +1229,14 @@ func UninstallIntegration(integration *Integration, isGlobalAdmin bool, lang str
 	switch integration.Type {
 	case "app":
 		if application != nil {
-			_, err = DeleteApplication(application)
+			var agent *Agent
+			agent, err = GetAgentByApplication(application.Name)
+			if err == nil && agent != nil && agent.Owner == integration.Owner {
+				_, err = DeleteAgent(agent)
+			}
+			if err == nil {
+				_, err = DeleteApplication(application)
+			}
 		}
 	case "action":
 		if integration.Provider != "" {
@@ -906,7 +1253,7 @@ func UninstallIntegration(integration *Integration, isGlobalAdmin bool, lang str
 			application.Providers = providers
 			_, err = UpdateApplication(application.GetId(), application, isGlobalAdmin, lang, []string{"providers"})
 			if err != nil {
-				return false, err
+				return err
 			}
 		}
 		if integration.Provider != "" {
@@ -917,7 +1264,7 @@ func UninstallIntegration(integration *Integration, isGlobalAdmin bool, lang str
 			theme := themeFields{}
 			err = json.Unmarshal([]byte(integration.Backup), &theme)
 			if err != nil {
-				return false, err
+				return err
 			}
 			setApplicationTheme(application, &theme)
 			_, err = UpdateApplication(application.GetId(), application, isGlobalAdmin, lang, themeColumns)
@@ -927,9 +1274,5 @@ func UninstallIntegration(integration *Integration, isGlobalAdmin bool, lang str
 			}
 		}
 	}
-	if err != nil {
-		return false, err
-	}
-
-	return deleteIntegration(integration)
+	return err
 }

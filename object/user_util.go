@@ -539,6 +539,10 @@ func getExternalUserByFields(application *Application, field string) (*User, err
 }
 
 func SetUserField(user *User, field string, value string) (bool, error) {
+	if !util.FilterSQLIdentifier(field) {
+		return false, fmt.Errorf("invalid user field: %s", field)
+	}
+
 	bean := make(map[string]interface{})
 	if field == "password" {
 		organization, err := GetOrganizationByUser(user)
@@ -678,10 +682,34 @@ func SetUserOAuthProperties(organization *Organization, user *User, providerType
 		setUserProperty(user, propertyName, userInfo.Email)
 		if user.Email == "" && bindingRule != nil && slices.Contains(*bindingRule, "Email") {
 			user.Email = userInfo.Email
+			user.EmailVerified = userInfo.EmailVerified
 		}
 		if user.SecondaryEmail == "" && bindingRule != nil && slices.Contains(*bindingRule, "SecondaryEmail") {
 			user.SecondaryEmail = userInfo.Email
 		}
+	}
+	if userInfo.Phone != "" && user.Phone == "" {
+		countryCode := userInfo.CountryCode
+		if countryCode == "" {
+			countryCode = user.CountryCode
+		}
+		if countryCode != "" {
+			existingUser, err := GetUserByPhoneAndCountryCode(user.Owner, userInfo.Phone, countryCode)
+			if err != nil {
+				return false, err
+			}
+			if existingUser == nil || existingUser.GetId() == user.GetId() {
+				user.Phone = userInfo.Phone
+				user.PhoneVerified = userInfo.PhoneVerified
+				user.CountryCode = countryCode
+			}
+		}
+	}
+	if userInfo.Gender != "" && user.Gender == "" {
+		user.Gender = userInfo.Gender
+	}
+	if userInfo.Address != "" && strings.TrimSpace(strings.Join(user.Address, "")) == "" {
+		user.Address = []string{userInfo.Address}
 	}
 
 	if userInfo.UnionId != "" {
@@ -1047,6 +1075,13 @@ func CheckPermissionForUpdateUser(oldUser, newUser *User, isAdmin bool, allowDis
 		if !userVisible(isAdmin, item) {
 			newUser.CountryCode = oldUser.CountryCode
 		} else {
+			// the country code is picked in the phone field, so a user who may change the phone may change it too
+			phoneItem := GetAccountItemByName("Phone", organization)
+			if item != nil && item.ModifyRule == "Admin" && phoneItem != nil && phoneItem.ModifyRule == "Self" && userVisible(isAdmin, phoneItem) {
+				countryCodeItem := *item
+				countryCodeItem.ModifyRule = "Self"
+				item = &countryCodeItem
+			}
 			itemsChanged = append(itemsChanged, item)
 		}
 	}

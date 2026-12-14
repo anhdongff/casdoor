@@ -12,8 +12,11 @@ import {isTrustedApplication} from "@/lib/custom-html";
 import {AuthDivider, AuthLayout, AuthLoading} from "@/components/auth/AuthLayout";
 import {SigninMethodTabs} from "@/components/auth/SigninMethodTabs";
 import {MfaVerify, NextMfa, RequiredMfa} from "@/components/auth/MfaVerify";
-import {AgreementCheckbox, isSigninAgreementShown} from "@/components/auth/AgreementModal";
+import {AgreementCheckbox, getAgreementDefaultValue, isSigninAgreementShown} from "@/components/auth/AgreementModal";
 import {DeviceLoginPanel} from "@/components/auth/DeviceLoginPanel";
+import {CertLoginPanel, CertLoginParams} from "@/ee/components/auth/CertLoginPanel";
+import {TrustedDeviceSignin} from "@/components/auth/TrustedDeviceSignin";
+import {enableDeviceAgent} from "@/lib/device-agent";
 import {GoogleOneTap} from "@/components/auth/GoogleOneTap";
 import {FaceRecognitionCommonModal} from "@/components/common/FaceRecognitionCommonModal";
 import {FaceRecognitionModal} from "@/components/common/FaceRecognitionModal";
@@ -33,6 +36,7 @@ import {getRememberedOrganization, rememberOrganization} from "@/lib/login-organ
 import {useAccount} from "@/hooks/use-account";
 import {authConfig} from "@/auth/Auth";
 import * as Util from "@/auth/Util";
+import {withBasePath} from "@/lib/base-path";
 import * as Provider from "@/auth/Provider";
 import {signInWithWebAuthn} from "@/auth/webauthn";
 import * as Obfuscator from "@/auth/Obfuscator";
@@ -52,7 +56,7 @@ function isAccountOfApplication(account: any, application: any): boolean {
 }
 
 type LoginType = "login" | "code" | "cas" | "saml" | "device";
-type LoginMethod = "password" | "verificationCode" | "verificationCodeEmail" | "verificationCodePhone" | "ldap" | "webAuthn" | "wechat" | "faceId" | "magicLink" | "device";
+type LoginMethod = "password" | "verificationCode" | "verificationCodeEmail" | "verificationCodePhone" | "ldap" | "webAuthn" | "wechat" | "faceId" | "magicLink" | "device" | "certificate";
 
 function getDefaultLoginMethod(application: any): LoginMethod {
   const first = application?.signinMethods?.[0];
@@ -77,6 +81,8 @@ function getDefaultLoginMethod(application: any): LoginMethod {
     return "faceId";
   case "Magic link":
     return "magicLink";
+  case "Certificate":
+    return "certificate";
   case "Device login":
     if (first?.rule === "Tab") {
       return "device";
@@ -107,6 +113,7 @@ const SIGNIN_METHOD_KEYS = new Map<string, LoginMethod>([
   ["Device login-Tab", "device"],
   ["WeChat-Tab", "wechat"],
   ["WeChat-None", "wechat"],
+  ["Certificate-None", "certificate"],
 ]);
 
 function getSigninMethods(application: any, type: string) {
@@ -154,6 +161,8 @@ function getSigninMethodLabel(method: LoginMethod) {
     return i18next.t("login:Device login");
   case "wechat":
     return i18next.t("login:WeChat");
+  case "certificate":
+    return i18next.t("login:UKey or certificate");
   default:
     return i18next.t("login:Verification code");
   }
@@ -232,6 +241,9 @@ function getSigninMethodName(method: LoginMethod) {
   if (method === "magicLink") {
     return "Magic link";
   }
+  if (method === "certificate") {
+    return "Certificate";
+  }
   return "Password";
 }
 
@@ -307,10 +319,10 @@ function ForgetLink({application, label}: {application: any; label?: string}) {
   const text = label || i18next.t("login:Forgot password?");
 
   if (url?.startsWith("/")) {
-    return <Link to={url} onClick={Setting.storeSigninUrl} className={className}>{text}</Link>;
+    return <Link to={url} onClick={() => Setting.storeSigninUrl(application)} className={className}>{text}</Link>;
   }
   if (url?.startsWith("http")) {
-    return <a href={url} onClick={Setting.storeSigninUrl} className={className}>{text}</a>;
+    return <a href={url} onClick={() => Setting.storeSigninUrl(application)} className={className}>{text}</a>;
   }
   return null;
 }
@@ -344,7 +356,8 @@ export default function LoginPage({type = "login", application: applicationProp,
   const [code, setCode] = React.useState("");
   // the verification-code method asks for the address first, and for the code only once it has been sent there
   const [codeSentTo, setCodeSentTo] = React.useState("");
-  const [signinErrors, setSigninErrors] = React.useState<Record<string, string>>({});
+  // which fields failed the last submit; the message is rebuilt on render so it follows a language switch
+  const [signinErrors, setSigninErrors] = React.useState<Record<string, boolean>>({});
   const [autoSignin, setAutoSignin] = React.useState(true);
   const [loading, setLoading] = React.useState(false);
   const [mfa, setMfa] = React.useState<{props: any; values: any; authParams: any} | null>(null);
@@ -361,6 +374,10 @@ export default function LoginPage({type = "login", application: applicationProp,
   // the magic-link method ends on "check your email" instead of signing in right away
   const [magicLinkSent, setMagicLinkSent] = React.useState(false);
   const [magicLinkVerifying, setMagicLinkVerifying] = React.useState(false);
+  // the code mailed with the link, for a mail read on another device
+  const [magicLinkCode, setMagicLinkCode] = React.useState("");
+  // why the link opened here could not sign in, e.g. the code to type into the browser that asked for it
+  const [magicLinkError, setMagicLinkError] = React.useState<string | null>(null);
   const [captchaForMagicLink, setCaptchaForMagicLink] = React.useState(false);
 
   const owner = params.owner;
@@ -398,7 +415,7 @@ export default function LoginPage({type = "login", application: applicationProp,
       setApplication(app);
       setCountryCode(app?.organizationObj?.countryCodes?.[0] ?? "");
       setLoginMethod(getDefaultLoginMethod(app));
-      setAgreed(true);
+      setAgreed(getAgreementDefaultValue(app?.signinItems));
       setAutoSignin(Setting.getAutoSigninDefaultValue(app));
     };
 
@@ -628,6 +645,7 @@ export default function LoginPage({type = "login", application: applicationProp,
 
   const interactiveResultHandlers = new Map<string, (res: any, values: any, authParams: any) => void>([
     [Setting.RequiredUpdatePassword, () => Setting.goToUpdatePassword(application?.name)],
+    [Setting.RequiredContact, (res: any) => Setting.goToContactPrompt(application?.name, res.data2)],
     [RequiredMfa, () => {
       // The reloaded account would trigger the auto sign-in, whose RequiredMfa can
       // arrive after the wizard has opened and park the wizard itself as the target.
@@ -743,17 +761,19 @@ export default function LoginPage({type = "login", application: applicationProp,
     }
 
     const value = username.trim();
+    // a placeholder set on the "Username" signin item says what the field takes, so the empty message follows it
+    const usernamePlaceholder = ((application.signinItems ?? []) as any[]).find((item: any) => item.name === "Username")?.placeholder;
     if (isPhoneCodeMethod) {
       if (countryCode === "" && !application.organizationObj?.countryCodes?.[0]) {
         found.countryCode = i18next.t("signup:Please select your country code!");
       } else if (value === "") {
-        found.username = i18next.t("signup:Please input your phone number!");
+        found.username = usernamePlaceholder || i18next.t("signup:Please input your phone number!");
       } else if (!Setting.isValidPhone(value, countryCode)) {
         found.username = i18next.t("signup:The input is not valid Phone!");
       }
     } else if (value === "") {
       if (loginMethod !== "webAuthn") {
-        found.username = getUsernameRequiredMessage(loginMethod);
+        found.username = usernamePlaceholder || getUsernameRequiredMessage(loginMethod);
       }
     } else if (loginMethod === "verificationCode" && !Setting.isValidEmail(value) && !Setting.isValidPhone(value, getOnlyCountryCode(application))) {
       found.username = i18next.t("login:The input is not valid Email or phone number!");
@@ -770,11 +790,13 @@ export default function LoginPage({type = "login", application: applicationProp,
     return found;
   };
 
-  const fieldError = (field: string) =>
-    signinErrors[field] ? <p className="text-xs text-destructive">{signinErrors[field]}</p> : null;
+  const fieldError = (field: string) => {
+    const message = signinErrors[field] ? validateSignin()[field] : "";
+    return message ? <p className="text-xs text-destructive">{message}</p> : null;
+  };
 
   const clearError = (field: string) =>
-    setSigninErrors((prev) => (prev[field] ? {...prev, [field]: ""} : prev));
+    setSigninErrors((prev) => (prev[field] ? {...prev, [field]: false} : prev));
 
   /** the organization is encoded in the client id or the path, so keep the query string */
   const switchLoginOrganization = (name: string) => {
@@ -783,7 +805,13 @@ export default function LoginPage({type = "login", application: applicationProp,
 
     const clientId = searchParams.get("client_id");
     if (clientId) {
-      searchParams.set("client_id", `${clientId.split("-org-")[0]}-org-${name}`);
+      if (clientId.startsWith("https://")) {
+        // a URL client_id (client ID metadata document) is the client's own address and must stay
+        // untouched, only the organization it is added to changes
+        searchParams.set("organization", name);
+      } else {
+        searchParams.set("client_id", `${clientId.split("-org-")[0]}-org-${name}`);
+      }
       Setting.goToLink(`/login/oauth/authorize?${searchParams.toString()}`);
       return;
     }
@@ -932,8 +960,13 @@ export default function LoginPage({type = "login", application: applicationProp,
           goToCodeSignup(res.data2, values.code);
         } else if (res.status === "ok") {
           checkMfa(res, values, oAuthParams, (ok) => handleLoginResult(ok, values, oAuthParams));
+        } else if (values.signinMethod === "Magic link" && !values.username) {
+          setMagicLinkError(res.msg);
         } else {
           Setting.showMessage("error", `${i18next.t("application:Failed to sign in")}: ${res.msg}`);
+          if (values.signinMethod === "Magic link") {
+            setMagicLinkCode("");
+          }
           onRejected();
         }
       })
@@ -952,7 +985,7 @@ export default function LoginPage({type = "login", application: applicationProp,
     if (!signupUrl?.startsWith("/")) {
       return;
     }
-    Setting.storeSigninUrl();
+    Setting.storeSigninUrl(application);
     navigate(signupUrl, {state: {verifiedAddress: {...address, code}}});
   };
 
@@ -1012,7 +1045,7 @@ export default function LoginPage({type = "login", application: applicationProp,
   const submit = (e?: React.FormEvent) => {
     e?.preventDefault();
     const found = validateSignin();
-    setSigninErrors(found);
+    setSigninErrors(Object.fromEntries(Object.keys(found).map((field) => [field, true])));
     const firstError = Object.values(found)[0];
     if (firstError) {
       Setting.showMessage("error", firstError);
@@ -1131,6 +1164,48 @@ export default function LoginPage({type = "login", application: applicationProp,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [application, location.search, preview]);
 
+  /**
+   * The visitor came back from the certificate sign-in port: its one-time ticket is posted as the credential,
+   * like a magic link, so MFA and every response type behave as for a password sign-in.
+   */
+  const certLoginHandled = React.useRef(false);
+  React.useEffect(() => {
+    if (preview || !application || certLoginHandled.current) {
+      return;
+    }
+    const searchParams = new URLSearchParams(location.search);
+    const token = searchParams.get("certLoginToken");
+    const error = searchParams.get("certLoginError");
+    if (!token && !error) {
+      return;
+    }
+
+    certLoginHandled.current = true;
+    CertLoginParams.forEach((param) => searchParams.delete(param));
+    const query = searchParams.toString();
+    window.history.replaceState(null, "", Setting.withBasePath(`${location.pathname}${query ? `?${query}` : ""}`));
+    setLoginMethod("certificate");
+
+    if (error) {
+      Setting.showMessage("error", error);
+      return;
+    }
+    doLogin(applyRequestType({
+      application: application.name,
+      organization: application.organization,
+      signinMethod: "Certificate",
+      code: token,
+      autoSignin: true,
+      language: Setting.getLanguage(),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [application, location.search, preview]);
+
+  // the device agent is asked to sign each sign-in only for an organization that uses device trust
+  React.useEffect(() => {
+    enableDeviceAgent(!preview && !!application?.organizationObj?.deviceTrust?.mode);
+  }, [application, preview]);
+
   // A popup host wants to know when the visitor closes the window without signing in.
   React.useEffect(() => {
     const searchParams = new URLSearchParams(location.search);
@@ -1159,6 +1234,19 @@ export default function LoginPage({type = "login", application: applicationProp,
     }
     if (!application || !isAccountOfApplication(account, application) || autoSignedIn.current) {
       return;
+    }
+
+    // The MFA wizard of a "RequiredMfa" sign-in sent the user back to this very request:
+    // carry it on instead of asking for another click on the signed-in box.
+    const mfaResumeSignin = sessionStorage.getItem("mfaResumeSignin");
+    if (mfaResumeSignin !== null) {
+      sessionStorage.removeItem("mfaResumeSignin");
+      // a plain /login already moves a signed-in user on to the console
+      if (type !== "login" && new URL(withBasePath(mfaResumeSignin), window.location.origin).href === window.location.href) {
+        autoSignedIn.current = true;
+        loginAsCurrentAccount();
+        return;
+      }
     }
 
     const silentSignin = new URLSearchParams(location.search).get("silentSignin");
@@ -1307,12 +1395,60 @@ export default function LoginPage({type = "login", application: applicationProp,
     return <AuthLoading application={application} preview={!!preview} />;
   }
 
-  if (magicLinkSent) {
+  if (magicLinkError !== null) {
     return (
       <AuthLayout preview={!!preview} application={application}>
         <Alert>
-          <AlertDescription>{i18next.t("login:A sign-in link has been sent to your email, it can only be opened in this browser")}</AlertDescription>
+          <AlertDescription>{magicLinkError}</AlertDescription>
         </Alert>
+        <Button variant="outline" className="mt-4 w-full" onClick={() => setMagicLinkError(null)}>
+          {i18next.t("login:Sign in again")}
+        </Button>
+      </AuthLayout>
+    );
+  }
+
+  if (magicLinkSent) {
+    const signInWithMagicLinkCode = () => {
+      if (magicLinkCode.length !== VerificationCodeLength || loading) {
+        return;
+      }
+      doLogin(applyRequestType({
+        application: application.name,
+        organization: application.organization,
+        signinMethod: "Magic link",
+        username: username.trim(),
+        code: magicLinkCode,
+        autoSignin: true,
+        language: Setting.getLanguage(),
+      }));
+    };
+
+    return (
+      <AuthLayout preview={!!preview} application={application}>
+        <Alert>
+          <AlertDescription>{i18next.t("login:A sign-in link and a code have been sent to your email. Open the link in this browser, or enter the code below")}</AlertDescription>
+        </Alert>
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            signInWithMagicLinkCode();
+          }}
+        >
+          <CodeInput
+            id="magicLinkCode"
+            className="verification-code-input"
+            autoFocus
+            value={magicLinkCode}
+            onChange={setMagicLinkCode}
+            onComplete={signInWithMagicLinkCode}
+            disabled={loading}
+          />
+          <Button type="submit" className="w-full" disabled={loading || magicLinkCode.length !== VerificationCodeLength}>
+            {i18next.t("login:Sign In")}
+          </Button>
+        </form>
       </AuthLayout>
     );
   }
@@ -1389,7 +1525,7 @@ export default function LoginPage({type = "login", application: applicationProp,
   // each block of the form can be hidden from "Signin items" in the application
   const isVisible = (name: string) => Setting.isSigninItemVisible(application, name);
   // the QR panels replace the credential form entirely
-  const isPanelMethod = loginMethod === "wechat" || loginMethod === "device";
+  const isPanelMethod = loginMethod === "wechat" || loginMethod === "device" || loginMethod === "certificate";
   // device login is offered next to the form when the application asks for it
   const deviceLoginOnLoginPage = type !== "device" && (application.signinMethods ?? []).some(
     (item: any) => item.name === "Device login" && item.rule === "Login page",
@@ -1405,7 +1541,8 @@ export default function LoginPage({type = "login", application: applicationProp,
     : undefined;
   const showWechatQr = wechatQrShown && !!wechatCornerItem;
   // without any credential method there is no form, only the providers
-  const showForm = passwordEnabled || codeEnabled || webAuthnEnabled || ldapEnabled || faceIdEnabled || magicLinkEnabled;
+  const certLoginEnabled = Setting.isCertLoginEnabled(application);
+  const showForm = passwordEnabled || codeEnabled || webAuthnEnabled || ldapEnabled || faceIdEnabled || magicLinkEnabled || certLoginEnabled;
 
   if (singleProviderAuthUrl !== null) {
     return <AuthLoading application={application} preview={!!preview} />;
@@ -1428,6 +1565,10 @@ export default function LoginPage({type = "login", application: applicationProp,
   // Already signed in to this organization: offer the one-click path before the
   // form, which is how an OAuth or device request gets approved.
   const showSignedInBox = !promptLogin && !!account && isAccountOfApplication(account, application);
+  const accountNameIsGenerated = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(account?.name ?? "");
+  const accountTitle: string = account?.displayName || (accountNameIsGenerated ? account?.email || account?.phone : "") || account?.name || "";
+  const accountSubtitle: string = [account?.email, account?.phone, accountNameIsGenerated ? "" : account?.name]
+    .find((value) => !!value && value !== accountTitle) ?? "";
 
   // The whole page can be replaced by the application's own markup.
   if (application.signinHtml) {
@@ -1499,15 +1640,30 @@ export default function LoginPage({type = "login", application: applicationProp,
     case "Back button":
       return null;
     case "Signin methods":
-      return showTabs ? (
-        <SigninMethodTabs
-          key={key}
-          className="signin-methods"
-          methods={methods}
-          value={activeTab}
-          onChange={(v) => setLoginMethod(v as LoginMethod)}
-        />
-      ) : null;
+      return (
+        <React.Fragment key={key}>
+          <TrustedDeviceSignin
+            application={application}
+            onSignin={() =>
+              doLogin(applyRequestType({
+                application: application.name,
+                organization: application.organization,
+                signinMethod: "Trusted device",
+                autoSignin: true,
+                language: Setting.getLanguage(),
+              }))
+            }
+          />
+          {showTabs ? (
+            <SigninMethodTabs
+              className="signin-methods"
+              methods={methods}
+              value={activeTab}
+              onChange={(v) => setLoginMethod(v as LoginMethod)}
+            />
+          ) : null}
+        </React.Fragment>
+      );
     case "Select organization":
       return (
         <div key={key} className="login-organization-select">
@@ -1520,6 +1676,9 @@ export default function LoginPage({type = "login", application: applicationProp,
       }
       if (loginMethod === "device") {
         return <DeviceLoginPanel key={key} application={application} onSuccess={completeDeviceLogin} />;
+      }
+      if (loginMethod === "certificate") {
+        return <CertLoginPanel key={key} application={application} />;
       }
       if (isCodeMethod && codeSentTo !== "") {
         return (
@@ -1698,9 +1857,9 @@ export default function LoginPage({type = "login", application: applicationProp,
         <p key={key} className="login-signup-link pt-1 text-center text-sm text-muted-foreground">
           {item.label ? null : <span className="mr-1">{i18next.t("login:No account?")}</span>}
           {signupUrl.startsWith("/") ? (
-            <Link to={signupUrl} onClick={Setting.storeSigninUrl} className={signupClass}>{signupText}</Link>
+            <Link to={signupUrl} onClick={() => Setting.storeSigninUrl(application)} className={signupClass}>{signupText}</Link>
           ) : (
-            <a href={signupUrl} onClick={Setting.storeSigninUrl} className={signupClass}>{signupText}</a>
+            <a href={signupUrl} onClick={() => Setting.storeSigninUrl(application)} className={signupClass}>{signupText}</a>
           )}
         </p>
       );
@@ -1770,14 +1929,15 @@ export default function LoginPage({type = "login", application: applicationProp,
             >
               <Avatar className="h-8 w-8">
                 {Setting.getEffectiveAvatarUrl(account) ? (
-                  <AvatarImage src={Setting.getEffectiveAvatarUrl(account)} alt={account.name} />
+                  <AvatarImage src={Setting.getEffectiveAvatarUrl(account)} alt={accountTitle} />
                 ) : null}
                 <AvatarFallback style={{backgroundColor: Setting.getAvatarColor(account.name), color: "#fff"}}>
-                  {(account.name || "?").charAt(0).toUpperCase()}
+                  {(accountTitle || "?").charAt(0).toUpperCase()}
                 </AvatarFallback>
               </Avatar>
-              <span className="min-w-0 flex-1 truncate">
-                {account.displayName ? `${account.name} (${account.displayName})` : account.name}
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-medium">{accountTitle}</span>
+                {accountSubtitle ? <span className="truncate text-xs text-muted-foreground">{accountSubtitle}</span> : null}
               </span>
             </Button>
             <AuthDivider label={i18next.t("login:Or sign in with another account")} />

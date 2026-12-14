@@ -1,4 +1,5 @@
 
+import * as React from "react";
 import i18next from "i18next";
 import {Input} from "@/components/ui/input";
 import {Switch} from "@/components/ui/switch";
@@ -9,8 +10,110 @@ import {EditableTable} from "@/components/crud/EditableTable";
 import {FormRow} from "@/components/crud/FormRow";
 import type {ApplicationTabProps} from "@/components/application/types";
 import {enumSelectOptions, type EnumMap} from "@/lib/enum-labels";
+import {useProviderList} from "@/hooks/use-options";
 import * as Setting from "@/lib/setting";
 import {EditionNotice} from "@/components/common/EditionNotice";
+import {Button} from "@/components/ui/button";
+import {ConfirmButton} from "@/components/common/ConfirmButton";
+import {FederatedCredentialsField} from "@/components/application/ApplicationFederatedCredentials";
+
+/** 20 random bytes in hex, the format util.GenerateClientSecret gives new applications */
+function generateClientSecret(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(20));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** how long the replaced secret keeps working after a rotation */
+const GRACE_PERIODS = [
+  {hours: 0, labelKey: "application:Stop working when saved"},
+  {hours: 1, labelKey: "application:Keep working for 1 hour"},
+  {hours: 24, labelKey: "application:Keep working for 1 day"},
+  {hours: 24 * 7, labelKey: "application:Keep working for 7 days"},
+  {hours: 24 * 30, labelKey: "application:Keep working for 30 days"},
+];
+
+/**
+ * The client secret with copy and regenerate. Regenerating can keep the old secret valid for a
+ * while, so the clients can be moved to the new one before the old one stops working.
+ */
+function ClientSecretField({application, updateField}: ApplicationTabProps) {
+  const [graceHours, setGraceHours] = React.useState(24);
+  const previousExpireTime = application.previousClientSecretExpireTime
+    ? new Date(application.previousClientSecretExpireTime)
+    : null;
+  const previousActive = !!application.previousClientSecret && !!previousExpireTime &&
+    previousExpireTime.getTime() > Date.now();
+
+  return (
+    <>
+      <FormRow labelKey="provider:Client secret">
+        <div className="flex gap-2">
+          <Input
+            value={application.clientSecret ?? ""}
+            onChange={(e) => updateField("clientSecret", e.target.value)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              void navigator.clipboard.writeText(application.clientSecret ?? "");
+              Setting.showMessage("success", i18next.t("general:Copied to clipboard successfully"));
+            }}
+          >
+            {i18next.t("general:Copy")}
+          </Button>
+          <ConfirmButton
+            type="button"
+            variant="outline"
+            destructive={false}
+            title={i18next.t("application:Regenerate the client secret") + "?"}
+            description={
+              <span className="flex flex-col gap-3">
+                <span>{i18next.t("application:A new secret is generated, it takes effect when you save the application. The current secret can keep working for a while, so that the clients can be moved to the new one first.")}</span>
+                <SelectField
+                  value={graceHours}
+                  onChange={(v) => setGraceHours(Number(v))}
+                  options={GRACE_PERIODS.map(({hours, labelKey}) => ({id: hours, name: i18next.t(labelKey)}))}
+                  allowUnknownValue={false}
+                />
+              </span>
+            }
+            onConfirm={() => {
+              const current = application.clientSecret ?? "";
+              const keep = graceHours > 0 && current !== "" && current !== "***";
+              updateField("previousClientSecret", keep ? current : "");
+              updateField("previousClientSecretExpireTime",
+                keep ? new Date(Date.now() + graceHours * 3600 * 1000).toISOString() : "");
+              updateField("clientSecret", generateClientSecret());
+            }}
+          >
+            {i18next.t("application:Regenerate")}
+          </ConfirmButton>
+        </div>
+      </FormRow>
+      {previousActive ? (
+        <FormRow labelKey="application:Previous client secret">
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-muted-foreground">
+              {i18next.t("application:Still accepted until {time}").replace("{time}", previousExpireTime!.toLocaleString())}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                updateField("previousClientSecret", "");
+                updateField("previousClientSecretExpireTime", "");
+              }}
+            >
+              {i18next.t("application:Stop accepting it")}
+            </Button>
+          </div>
+        </FormRow>
+      ) : null}
+    </>
+  );
+}
 
 /** the values the token endpoint matches on, so the RFC URNs are stored as such */
 const GRANT_TYPES = [
@@ -23,11 +126,13 @@ const GRANT_TYPES = [
   {value: "urn:ietf:params:oauth:grant-type:device_code", label: "Device Code"},
   {value: "urn:ietf:params:oauth:grant-type:jwt-bearer", label: "JWT Bearer"},
   {value: "urn:ietf:params:oauth:grant-type:token-exchange", label: "Token Exchange"},
+  {value: "urn:openid:params:grant-type:ciba", label: "CIBA"},
   {value: "urn:casdoor:params:oauth:grant-type:verification-code", label: "Verification Code"},
   {value: "urn:casdoor:params:oauth:grant-type:mobile-one-click", label: "Mobile One-Click"},
 ];
 const TOKEN_FORMATS = ["JWT", "JWT-Empty", "JWT-Custom", "JWT-Standard"];
-const TOKEN_SIGNING_METHODS = ["RS256", "RS512", "ES256", "ES512", "ES384", "SM2"];
+const TOKEN_SIGNING_METHODS = ["RS256", "RS512", "ES256", "ES512", "ES384", "HS256", "HS384", "HS512", "SM2",
+  "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-DSA-44-ES256", "ML-DSA-65-ES256", "ML-DSA-65-ES384", "ML-DSA-87-ES384", "ML-DSA-44-Ed25519"];
 const TOKEN_GROUP_FORMATS = [
   {id: "ID", name: "ID (org/group)"},
   {id: "Path", name: "Path (org/parent/group)"},
@@ -71,12 +176,7 @@ export function ApplicationOidcOauthTab({application, updateField}: ApplicationT
       <FormRow labelKey="provider:Client ID">
         <Input value={application.clientId ?? ""} onChange={(e) => updateField("clientId", e.target.value)} />
       </FormRow>
-      <FormRow labelKey="provider:Client secret">
-        <Input
-          value={application.clientSecret ?? ""}
-          onChange={(e) => updateField("clientSecret", e.target.value)}
-        />
-      </FormRow>
+      <ClientSecretField application={application} updateField={updateField} />
       <FormRow block labelKey="application:Redirect URLs">
         <TagsInput value={application.redirectUris ?? []} onChange={(v) => updateField("redirectUris", v)} />
       </FormRow>
@@ -147,71 +247,7 @@ export function ApplicationOidcOauthTab({application, updateField}: ApplicationT
           ]}
         />
       </FormRow>
-      <FormRow labelKey="application:Federated credentials" block>
-        <EditableTable
-          rows={application.federatedCredentials ?? []}
-          onChange={(rows) => updateField("federatedCredentials", rows)}
-          newRow={() => ({issuer: "", jwksUri: "", subject: "", audience: "", user: ""})}
-          columns={[
-            {
-              key: "issuer",
-              title: i18next.t("application:Issuer"),
-              width: "24%",
-              render: (row: any, _i, patch) => (
-                <Input
-                  value={row.issuer ?? ""}
-                  placeholder="https://token.actions.githubusercontent.com"
-                  onChange={(e) => patch({issuer: e.target.value})}
-                />
-              ),
-            },
-            {
-              key: "jwksUri",
-              title: i18next.t("application:JWKS URL"),
-              width: "22%",
-              render: (row: any, _i, patch) => (
-                <Input
-                  value={row.jwksUri ?? ""}
-                  placeholder={i18next.t("application:Discovered from the issuer if empty")}
-                  onChange={(e) => patch({jwksUri: e.target.value})}
-                />
-              ),
-            },
-            {
-              key: "subject",
-              title: i18next.t("provider:Subject"),
-              width: "22%",
-              render: (row: any, _i, patch) => (
-                <Input
-                  value={row.subject ?? ""}
-                  placeholder="repo:my-org/my-repo:*"
-                  aria-invalid={!(row.subject ?? "").trim()}
-                  onChange={(e) => patch({subject: e.target.value})}
-                />
-              ),
-            },
-            {
-              key: "audience",
-              title: i18next.t("application:Audience"),
-              width: "16%",
-              render: (row: any, _i, patch) => (
-                <Input value={row.audience ?? ""} onChange={(e) => patch({audience: e.target.value})} />
-              ),
-            },
-            {
-              key: "user",
-              title: i18next.t("general:User"),
-              render: (row: any, _i, patch) => (
-                <Input
-                  value={row.user ?? ""}
-                  placeholder={i18next.t("application:The application itself if empty")}
-                  onChange={(e) => patch({user: e.target.value})}
-                />
-              ),
-            },
-          ]}
-        />
-      </FormRow>
+      <FederatedCredentialsField application={application} updateField={updateField} />
       <FormRow labelKey="general:Custom scopes" block>
         <EditableTable
           rows={application.customScopes ?? []}
@@ -359,21 +395,68 @@ export function ApplicationOidcOauthTab({application, updateField}: ApplicationT
       <FormRow labelKey="application:Token expire">
         <Input
           type="number"
+          step="any"
           value={application.expireInHours ?? 168}
-          onChange={(e) => updateField("expireInHours", Setting.myParseInt(e.target.value))}
+          onChange={(e) => updateField("expireInHours", Setting.myParseFloat(e.target.value))}
         />
       </FormRow>
       <FormRow labelKey="application:Refresh token expire">
         <Input
           type="number"
+          step="any"
           value={application.refreshExpireInHours ?? 168}
-          onChange={(e) => updateField("refreshExpireInHours", Setting.myParseInt(e.target.value))}
+          onChange={(e) => updateField("refreshExpireInHours", Setting.myParseFloat(e.target.value))}
         />
       </FormRow>
       <FormRow labelKey="application:Disable refresh token rotation">
         <Switch
           checked={!!application.disableRefreshRotation}
           onCheckedChange={(v) => updateField("disableRefreshRotation", v)}
+        />
+      </FormRow>
+      <FormRow labelKey="application:Require PAR">
+        <Switch
+          checked={!!application.requirePushedAuthorizationRequests}
+          onCheckedChange={(v) => updateField("requirePushedAuthorizationRequests", v)}
+        />
+      </FormRow>
+      <AgentAccessFields application={application} updateField={updateField} />
+    </>
+  );
+}
+
+/** what the application may do as an agent: use the accounts that users connected, and ask users to approve actions */
+function AgentAccessFields({application, updateField}: ApplicationTabProps) {
+  const providers = useProviderList(application.organization);
+  const vaultProviderOptions = React.useMemo(
+    () => providers.filter((item: any) => item.enableVault).map((item: any) => ({value: item.name, label: item.displayName || item.name})),
+    [providers],
+  );
+  return (
+    <>
+      <FormRow block labelKey="application:Connected account providers">
+        <MultiSelect
+          value={application.vaultProviders ?? []}
+          onChange={(v) => updateField("vaultProviders", v)}
+          options={vaultProviderOptions}
+        />
+      </FormRow>
+      <FormRow block labelKey="application:Authorization details types">
+        <TagsInput value={application.authorizationDetailsTypes ?? []} onChange={(v) => updateField("authorizationDetailsTypes", v)} />
+      </FormRow>
+      <FormRow labelKey="application:Require passkey for approval">
+        <Switch checked={!!application.requirePasskeyForApproval} onCheckedChange={(v) => updateField("requirePasskeyForApproval", v)} />
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          {i18next.t("application:A user approves the actions that agents ask for with CIBA by signing them with a passkey, and the signature is kept as evidence of the approval")}
+        </p>
+      </FormRow>
+      <FormRow labelKey="application:Max delegation depth">
+        <Input
+          type="number"
+          min={0}
+          className="w-32"
+          value={application.maxDelegationDepth ?? 0}
+          onChange={(e) => updateField("maxDelegationDepth", Math.max(0, parseInt(e.target.value, 10) || 0))}
         />
       </FormRow>
     </>

@@ -15,8 +15,8 @@
 import * as Setting from "@/lib/setting";
 import i18next from "i18next";
 
-export function getGlobalUsers(page, pageSize, field: any = "", value: any = "", sortField: any = "", sortOrder: any = "") {
-  return fetch(`${Setting.ServerUrl}/api/get-global-users?p=${page}&pageSize=${pageSize}&field=${field}&value=${encodeURIComponent(value)}&sortField=${sortField}&sortOrder=${sortOrder}`, {
+export function getGlobalUsers(page, pageSize, field: any = "", value: any = "", sortField: any = "", sortOrder: any = "", status = "") {
+  return fetch(`${Setting.ServerUrl}/api/get-global-users?p=${page}&pageSize=${pageSize}&field=${field}&value=${encodeURIComponent(value)}&sortField=${sortField}&sortOrder=${sortOrder}&status=${status}`, {
     method: "GET",
     credentials: "include",
     headers: {
@@ -25,8 +25,8 @@ export function getGlobalUsers(page, pageSize, field: any = "", value: any = "",
   }).then(res => res.json());
 }
 
-export function getUsers(owner, page: any = "", pageSize: any = "", field: any = "", value: any = "", sortField: any = "", sortOrder: any = "", groupName: any = "") {
-  return fetch(`${Setting.ServerUrl}/api/get-users?owner=${owner}&p=${page}&pageSize=${pageSize}&field=${field}&value=${encodeURIComponent(value)}&sortField=${sortField}&sortOrder=${sortOrder}&groupName=${groupName}`, {
+export function getUsers(owner, page: any = "", pageSize: any = "", field: any = "", value: any = "", sortField: any = "", sortOrder: any = "", groupName: any = "", status = "") {
+  return fetch(`${Setting.ServerUrl}/api/get-users?owner=${owner}&p=${page}&pageSize=${pageSize}&field=${field}&value=${encodeURIComponent(value)}&sortField=${sortField}&sortOrder=${sortOrder}&groupName=${groupName}&status=${status}`, {
     method: "GET",
     credentials: "include",
     headers: {
@@ -45,9 +45,9 @@ export function getUser(owner, name) {
   }).then(res => res.json());
 }
 
-export function updateUser(owner, name, user) {
+export function updateUser(owner, name, user, columns: string[] = []) {
   const newUser = Setting.deepCopy(user);
-  return fetch(`${Setting.ServerUrl}/api/update-user?id=${owner}/${encodeURIComponent(name)}`, {
+  return fetch(`${Setting.ServerUrl}/api/update-user?id=${owner}/${encodeURIComponent(name)}&columns=${columns.join(",")}`, {
     method: "POST",
     credentials: "include",
     body: JSON.stringify(newUser),
@@ -293,7 +293,7 @@ export function removeUserFromGroup({owner, name, groupName}) {
   }).then(res => res.json());
 }
 
-export function verifyIdentification(owner, name, provider) {
+export function verifyIdentification(owner, name, provider, returnUrl = "") {
   let url = `${Setting.ServerUrl}/api/verify-identification`;
   const params = [];
 
@@ -304,6 +304,10 @@ export function verifyIdentification(owner, name, provider) {
 
   if (provider) {
     params.push(`provider=${encodeURIComponent(provider)}`);
+  }
+
+  if (returnUrl) {
+    params.push(`returnUrl=${encodeURIComponent(returnUrl)}`);
   }
 
   if (params.length > 0) {

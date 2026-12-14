@@ -50,7 +50,7 @@ type IdJagTokenWrapper struct {
 // authorization server of an MCP server. The MCP server is a Casdoor server (or application), and only
 // the users granted by an "Allow" permission on its application get one.
 func GetIdJagToken(application *Application, clientSecret string, subjectToken string, subjectTokenType string, audience string, resource string, scope string, host string) (*IdJagTokenWrapper, *TokenError, error) {
-	if application.ClientSecret != clientSecret {
+	if !application.IsClientSecretValid(clientSecret) {
 		return nil, &TokenError{
 			Error:            InvalidClient,
 			ErrorDescription: "client_secret is invalid",
@@ -76,7 +76,7 @@ func GetIdJagToken(application *Application, clientSecret string, subjectToken s
 		}, nil
 	}
 
-	user, _, tokenError, err := getSubjectTokenUser(application, subjectToken, subjectTokenType)
+	user, _, tokenError, err := getSubjectTokenUser(application, subjectToken, subjectTokenType, true)
 	if err != nil || tokenError != nil {
 		return nil, tokenError, err
 	}
@@ -126,7 +126,7 @@ func GetIdJagToken(application *Application, clientSecret string, subjectToken s
 		},
 	}
 
-	idJag, err := signIdJag(application, claims)
+	idJag, err := signIdJag(application, user.Owner, claims)
 	if err != nil {
 		return nil, &TokenError{
 			Error:            EndpointError,
@@ -244,8 +244,9 @@ func checkIdJagPermission(user *User, application *Application) (bool, error) {
 	return CheckLoginPermission(user.GetId(), application)
 }
 
-func signIdJag(application *Application, claims IdJagClaims) (string, error) {
-	cert, err := getCertByApplication(application)
+func signIdJag(application *Application, organization string, claims IdJagClaims) (string, error) {
+	signingApplication := getSigningApplication(application, organization)
+	cert, err := GetCertByApplication(signingApplication)
 	if err != nil {
 		return "", err
 	}
@@ -254,13 +255,13 @@ func signIdJag(application *Application, claims IdJagClaims) (string, error) {
 	}
 
 	var key interface{}
-	token := jwt.NewWithClaims(getJwtSigningMethod(application), claims)
-	key, err = getJwtSigningKey(token.Method, cert.PrivateKey)
+	token := jwt.NewWithClaims(GetJwtSigningMethod(signingApplication), claims)
+	key, err = getJwtSigningKey(token.Method, cert)
 	if err != nil {
 		return "", err
 	}
 
 	token.Header["typ"] = "oauth-id-jag+jwt"
 	token.Header["kid"] = cert.GetKeyId()
-	return token.SignedString(key)
+	return signJwtToken(token, key)
 }

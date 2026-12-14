@@ -41,12 +41,14 @@ func (c *McpController) handleGetUserTool(id interface{}, args GetUserArgs) {
 	switch {
 	case args.Id != "":
 		user, err = object.GetUser(args.Id)
+	case args.Name != "" && args.Owner != "":
+		user, err = object.GetUser(util.GetId(args.Owner, args.Name))
 	case args.Email != "" && args.Owner != "":
 		user, err = object.GetUserByEmail(args.Owner, args.Email)
 	case args.Phone != "" && args.Owner != "":
 		user, err = object.GetUserByPhone(args.Owner, args.Phone)
 	default:
-		c.SendToolErrorResult(id, "must provide id, or owner+email, or owner+phone")
+		c.SendToolErrorResult(id, "must provide id, or owner+name, owner+email or owner+phone")
 		return
 	}
 
@@ -136,12 +138,30 @@ func (c *McpController) handleUpdateUserTool(id interface{}, args UpdateUserArgs
 
 // handleDeleteUserTool handles the delete_user MCP tool
 func (c *McpController) handleDeleteUserTool(id interface{}, args DeleteUserArgs) {
-	if args.User.Owner == "built-in" && args.User.Name == "admin" {
+	user := &args.User
+	if userId := args.GetId(); args.Id != "" || args.Name != "" {
+		owner, name, err := util.GetOwnerAndNameFromIdWithError(userId)
+		if err != nil || owner == "" || name == "" {
+			c.SendToolErrorResult(id, "give the ID of the user (e.g., built-in/alice) or the user object with its owner and name")
+			return
+		}
+		user, err = object.GetUser(userId)
+		if err != nil {
+			c.SendToolErrorResult(id, err.Error())
+			return
+		}
+		if user == nil {
+			c.SendToolErrorResult(id, fmt.Sprintf("the user: %s does not exist", userId))
+			return
+		}
+	}
+
+	if user.Owner == "built-in" && user.Name == "admin" {
 		c.SendToolErrorResult(id, "cannot delete the built-in admin user")
 		return
 	}
 
-	affected, err := object.DeleteUser(&args.User)
+	affected, err := object.DeleteUser(user)
 	if err != nil {
 		c.SendToolErrorResult(id, err.Error())
 		return
@@ -157,7 +177,7 @@ func checkQuotaForUser() error {
 		return nil
 	}
 
-	count, err := object.GetGlobalUserCount("", "")
+	count, err := object.GetGlobalUserCount("", "", "")
 	if err != nil {
 		return err
 	}

@@ -25,7 +25,7 @@ import (
 
 	"github.com/casdoor/casdoor/conf"
 	"github.com/casdoor/casdoor/edition"
-	"github.com/casdoor/casdoor/gm"
+	"github.com/casdoor/casdoor/ee/gm"
 	"github.com/casdoor/casdoor/util"
 	"github.com/go-jose/go-jose/v4"
 )
@@ -59,6 +59,12 @@ type OidcDiscovery struct {
 	AuthorizationResponseIssParameterSupported bool     `json:"authorization_response_iss_parameter_supported"`   // RFC 9207
 	ClientIdMetadataDocumentSupported          bool     `json:"client_id_metadata_document_supported"`            // draft-ietf-oauth-client-id-metadata-document
 	AuthorizationGrantProfilesSupported        []string `json:"authorization_grant_profiles_supported,omitempty"` // draft-ietf-oauth-identity-assertion-authz-grant
+	PushedAuthorizationRequestEndpoint         string   `json:"pushed_authorization_request_endpoint"`            // RFC 9126
+	RequirePushedAuthorizationRequests         bool     `json:"require_pushed_authorization_requests"`            // RFC 9126
+	BackchannelAuthenticationEndpoint          string   `json:"backchannel_authentication_endpoint"`              // OpenID Connect CIBA Core 1.0
+	BackchannelTokenDeliveryModesSupported     []string `json:"backchannel_token_delivery_modes_supported"`       // OpenID Connect CIBA Core 1.0
+	BackchannelUserCodeParameterSupported      bool     `json:"backchannel_user_code_parameter_supported"`        // OpenID Connect CIBA Core 1.0
+	AuthorizationDetailsTypesSupported         []string `json:"authorization_details_types_supported,omitempty"`  // RFC 9396
 }
 
 var (
@@ -118,7 +124,7 @@ func getOriginFromHostInternal(host string) (string, string) {
 	}
 }
 
-func getOriginFromHost(host string) (string, string) {
+func GetOriginFromHost(host string) (string, string) {
 	originF, originB := getOriginFromHostInternal(host)
 
 	originFrontend := conf.GetConfigString("originFrontend")
@@ -130,7 +136,7 @@ func getOriginFromHost(host string) (string, string) {
 }
 
 func GetOidcIssuer(host string) string {
-	_, originBackend := getOriginFromHost(host)
+	_, originBackend := GetOriginFromHost(host)
 	return originBackend
 }
 
@@ -168,14 +174,15 @@ func GetOidcIssuerByApplication(host string, application *Application) (string, 
 func getOrganizationEndpoints(registrationEndpoint string, authorizationEndpoint string, organizationName string) (string, string) {
 	registrationEndpoint = fmt.Sprintf("%s?organization=%s", registrationEndpoint, url.QueryEscape(organizationName))
 	// Tells URL client_ids which organization to be added to, as registrationEndpoint does for DCR
+	// The organization goes in the path, because many clients append their parameters to the authorization endpoint with "?"
 	if organizationName != cimdOrganization && IsClientIdMetadataDocumentSupported(organizationName) {
-		authorizationEndpoint = fmt.Sprintf("%s?organization=%s", authorizationEndpoint, url.QueryEscape(organizationName))
+		authorizationEndpoint = strings.Replace(authorizationEndpoint, "/login/oauth/authorize", fmt.Sprintf("/orgs/%s/login/oauth/authorize", url.PathEscape(organizationName)), 1)
 	}
 	return registrationEndpoint, authorizationEndpoint
 }
 
 func GetOidcDiscovery(host string, applicationName string) OidcDiscovery {
-	originFrontend, originBackend := getOriginFromHost(host)
+	originFrontend, originBackend := GetOriginFromHost(host)
 
 	// Issuer must match the `iss` claim in JWT tokens so that clients can validate tokens correctly
 	issuer := originBackend
@@ -190,7 +197,10 @@ func GetOidcDiscovery(host string, applicationName string) OidcDiscovery {
 
 	registrationEndpoint := fmt.Sprintf("%s/api/oauth/register", originBackend)
 	authorizationEndpoint := fmt.Sprintf("%s/login/oauth/authorize", originFrontend)
+	dcrOrg := "built-in"
 	cimdOrg := ""
+	requirePar := false
+	var authorizationDetailsTypes []string
 
 	// Merge application-specific custom scopes if application is provided
 	if applicationName != "" {
@@ -206,6 +216,7 @@ func GetOidcDiscovery(host string, applicationName string) OidcDiscovery {
 
 			if application.Organization != "" {
 				registrationEndpoint, authorizationEndpoint = getOrganizationEndpoints(registrationEndpoint, authorizationEndpoint, application.Organization)
+				dcrOrg = application.Organization
 				cimdOrg = application.Organization
 			}
 
@@ -213,7 +224,16 @@ func GetOidcDiscovery(host string, applicationName string) OidcDiscovery {
 			if err == nil {
 				issuer = applicationIssuer
 			}
+
+			requirePar = application.RequirePushedAuthorizationRequests
+			authorizationDetailsTypes = application.AuthorizationDetailsTypes
 		}
+	}
+
+	// a client that sees the registration endpoint registers itself instead of asking for a client ID, so it is only
+	// shown where the registration is allowed
+	if !IsDynamicClientRegistrationEnabled(dcrOrg) {
+		registrationEndpoint = ""
 	}
 
 	// Examples:
@@ -234,9 +254,9 @@ func GetOidcDiscovery(host string, applicationName string) OidcDiscovery {
 		RevocationEndpoint:                         fmt.Sprintf("%s/api/login/oauth/revoke", originBackend),
 		ResponseTypesSupported:                     []string{"code", "token", "id_token", "code token", "code id_token", "token id_token", "code token id_token"},
 		ResponseModesSupported:                     []string{"query", "fragment", "form_post"},
-		GrantTypesSupported:                        []string{"authorization_code", "implicit", "password", "client_credentials", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "urn:ietf:params:oauth:grant-type:jwt-bearer", "urn:ietf:params:oauth:grant-type:token-exchange", VerificationCodeGrantType, MobileOneClickGrantType},
+		GrantTypesSupported:                        []string{"authorization_code", "implicit", "password", "client_credentials", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "urn:ietf:params:oauth:grant-type:jwt-bearer", "urn:ietf:params:oauth:grant-type:token-exchange", CibaGrantType, VerificationCodeGrantType, MobileOneClickGrantType},
 		SubjectTypesSupported:                      []string{"public"},
-		IdTokenSigningAlgValuesSupported:           []string{"RS256", "RS512", "ES256", "ES384", "ES512"},
+		IdTokenSigningAlgValuesSupported:           append([]string{"RS256", "RS512", "ES256", "ES384", "ES512", "HS256", "HS384", "HS512"}, PqcAlgorithms...),
 		ScopesSupported:                            scopes,
 		CodeChallengeMethodsSupported:              []string{"S256"},
 		ClaimsSupported:                            []string{"iss", "ver", "sub", "aud", "iat", "exp", "id", "type", "displayName", "avatar", "permanentAvatar", "email", "phone", "location", "affiliation", "title", "homepage", "bio", "tag", "region", "language", "score", "ranking", "isOnline", "isAdmin", "isForbidden", "signupApplication", "ldap"},
@@ -244,12 +264,17 @@ func GetOidcDiscovery(host string, applicationName string) OidcDiscovery {
 		RequestUriParameterSupported:               false,
 		RequestObjectSigningAlgValuesSupported:     RequestObjectSigningAlgs,
 		EndSessionEndpoint:                         fmt.Sprintf("%s/api/logout", originBackend),
+		PushedAuthorizationRequestEndpoint:         fmt.Sprintf("%s/api/login/oauth/par", originBackend),
+		RequirePushedAuthorizationRequests:         requirePar,
+		BackchannelAuthenticationEndpoint:          fmt.Sprintf("%s/api/login/oauth/bc-authorize", originBackend),
+		BackchannelTokenDeliveryModesSupported:     []string{"poll"},
 		BackchannelLogoutSupported:                 true,
 		BackchannelLogoutSessionSupported:          true,
 		DPoPSigningAlgValuesSupported:              DPoPSigningAlgs,
 		AuthorizationResponseIssParameterSupported: true,
 		ClientIdMetadataDocumentSupported:          IsClientIdMetadataDocumentSupported(cimdOrg),
 		AuthorizationGrantProfilesSupported:        []string{"urn:ietf:params:oauth:grant-profile:id-jag"},
+		AuthorizationDetailsTypesSupported:         authorizationDetailsTypes,
 	}
 
 	if !edition.Has(edition.Commercial) {
@@ -276,9 +301,44 @@ func GetOidcDiscoveryByOrganization(host string, organizationName string) (*Oidc
 
 	oidcDiscovery := GetOidcDiscovery(host, "")
 	oidcDiscovery.Issuer = GetOrganizationIssuer(host, organization.Name)
-	oidcDiscovery.RegistrationEndpoint, oidcDiscovery.AuthorizationEndpoint = getOrganizationEndpoints(oidcDiscovery.RegistrationEndpoint, oidcDiscovery.AuthorizationEndpoint, organization.Name)
+	_, originBackend := GetOriginFromHost(host)
+	oidcDiscovery.RegistrationEndpoint, oidcDiscovery.AuthorizationEndpoint = getOrganizationEndpoints(fmt.Sprintf("%s/api/oauth/register", originBackend), oidcDiscovery.AuthorizationEndpoint, organization.Name)
+	if !IsDynamicClientRegistrationEnabled(organization.Name) {
+		oidcDiscovery.RegistrationEndpoint = ""
+	}
 	oidcDiscovery.ClientIdMetadataDocumentSupported = IsClientIdMetadataDocumentSupported(organization.Name)
+
+	scopes, err := getOrganizationApplicationScopes(organization.Name)
+	if err != nil {
+		return nil, err
+	}
+	for _, scope := range scopes {
+		if !util.InSlice(oidcDiscovery.ScopesSupported, scope) {
+			oidcDiscovery.ScopesSupported = append(oidcDiscovery.ScopesSupported, scope)
+		}
+	}
+
 	return &oidcDiscovery, nil
+}
+
+// getOrganizationApplicationScopes returns the names of the custom scopes of the applications of an organization, so that
+// clients that only know the issuer of the organization see them in scopes_supported
+func getOrganizationApplicationScopes(organizationName string) ([]string, error) {
+	applications := []*Application{}
+	err := ormer.Engine.Cols("scopes").Where("organization = ?", organizationName).Asc("created_time").Find(&applications)
+	if err != nil {
+		return nil, err
+	}
+
+	res := []string{}
+	for _, application := range applications {
+		for _, scope := range application.Scopes {
+			if scope != nil && scope.Name != "" && !util.InSlice(res, scope.Name) {
+				res = append(res, scope.Name)
+			}
+		}
+	}
+	return res, nil
 }
 
 func getJsonWebKeySetCerts(applicationName string) ([]*Cert, error) {
@@ -290,7 +350,7 @@ func getJsonWebKeySetCerts(applicationName string) ([]*Cert, error) {
 		applicationId := util.GetId("admin", applicationName)
 		application, err := GetApplication(applicationId)
 		if err == nil && application != nil {
-			cert, err := getCertByApplication(application)
+			cert, err := GetCertByApplication(application)
 			if err == nil && cert != nil {
 				certs = []*Cert{cert}
 			}
@@ -303,8 +363,49 @@ func getJsonWebKeySetCerts(applicationName string) ([]*Cert, error) {
 		if err != nil {
 			return nil, err
 		}
+		certs, err = getSigningCerts(certs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return certs, nil
+}
+
+// getSigningCerts leaves out the certs that can't sign the tokens of Casdoor: a certificate without its private key, and
+// the client certificate of private_key_jwt, whose key is the client's. A token signed by such a key would otherwise
+// pass a resource server that trusts the JWKS.
+func getSigningCerts(certs []*Cert) ([]*Cert, error) {
+	applications := []*Application{}
+	err := ormer.Engine.Cols("cert", "client_cert").Where("client_cert <> ?", "").Find(&applications)
+	if err != nil {
+		return nil, err
+	}
+
+	clientCerts := map[string]bool{}
+	for _, application := range applications {
+		clientCerts[application.ClientCert] = true
+	}
+
+	signingApplications := []*Application{}
+	err = ormer.Engine.Cols("cert").Where("cert <> ?", "").Find(&signingApplications)
+	if err != nil {
+		return nil, err
+	}
+	for _, application := range signingApplications {
+		delete(clientCerts, application.Cert)
+	}
+
+	res := []*Cert{}
+	for _, cert := range certs {
+		if clientCerts[cert.Name] {
+			continue
+		}
+		if cert.Type == "x509" && cert.PrivateKey == "" && !cert.IsHsmKey() {
+			continue
+		}
+		res = append(res, cert)
+	}
+	return res, nil
 }
 
 func GetJsonWebKeySet(applicationName string) (jose.JSONWebKeySet, error) {
@@ -330,7 +431,7 @@ func GetJsonWebKeySet(applicationName string) (jose.JSONWebKeySet, error) {
 	return jwks, nil
 }
 
-// GetJsonWebKeySetWithSm2 is the JWKS with the keys of SM2 certs too, which go-jose cannot encode
+// GetJsonWebKeySetWithSm2 is the JWKS with the keys of SM2, ML-DSA and composite certs too, which go-jose cannot encode
 func GetJsonWebKeySetWithSm2(applicationName string) (interface{}, error) {
 	jwks, err := GetJsonWebKeySet(applicationName)
 	if err != nil {
@@ -346,6 +447,16 @@ func GetJsonWebKeySetWithSm2(applicationName string) (interface{}, error) {
 		keys = append(keys, jwks.Keys[i])
 	}
 	for _, cert := range certs {
+		if cert.Type == "x509" {
+			if jwk, err := GetPqcJsonWebKey(cert.Certificate, cert.GetKeyId()); err == nil {
+				keys = append(keys, jwk)
+			}
+			if cert.PreviousCertificate != "" && cert.PreviousKeyId != "" && cert.PreviousKeyId != cert.GetKeyId() {
+				if jwk, err := GetPqcJsonWebKey(cert.PreviousCertificate, cert.PreviousKeyId); err == nil {
+					keys = append(keys, jwk)
+				}
+			}
+		}
 		if cert.Type != "x509" || cert.CryptoAlgorithm != gm.Alg {
 			continue
 		}
@@ -365,10 +476,10 @@ func getJsonWebKey(cert *Cert) *jose.JSONWebKey {
 	if cert.Type != "x509" {
 		return nil
 	}
-	return newJsonWebKey(cert, cert.Certificate, cert.GetKeyId())
+	return NewJsonWebKey(cert, cert.Certificate, cert.GetKeyId())
 }
 
-func newJsonWebKey(cert *Cert, certificate string, keyId string) *jose.JSONWebKey {
+func NewJsonWebKey(cert *Cert, certificate string, keyId string) *jose.JSONWebKey {
 	if certificate == "" {
 		return nil
 	}
@@ -378,18 +489,53 @@ func newJsonWebKey(cert *Cert, certificate string, keyId string) *jose.JSONWebKe
 		return nil
 	}
 
-	x509Cert, err := x509.ParseCertificate(certDerBlock.Bytes)
-	if err != nil {
+	// go-jose cannot encode ML-DSA and composite keys, GetJsonWebKeySetWithSm2 adds them
+	if isPqcCertificate(certificate) {
 		return nil
+	}
+	x509Cert, err := x509.ParseCertificate(certDerBlock.Bytes)
+	if err != nil || x509Cert.PublicKey == nil {
+		return nil
+	}
+
+	algorithm := cert.CryptoAlgorithm
+	if certificate != cert.Certificate || IsPqcAlgorithm(algorithm) {
+		// the key before a migration to another algorithm, such as an RSA key replaced by ML-DSA
+		algorithm = getJwsAlgorithmOfCertificate(x509Cert)
 	}
 
 	return &jose.JSONWebKey{
 		Key:          x509Cert.PublicKey,
 		Certificates: []*x509.Certificate{x509Cert},
 		KeyID:        keyId,
-		Algorithm:    cert.CryptoAlgorithm,
+		Algorithm:    algorithm,
 		Use:          "sig",
 	}
+}
+
+// getJwsAlgorithmOfCertificate guesses the JWS algorithm of a key from how its self-signed certificate is signed
+func getJwsAlgorithmOfCertificate(certificate *x509.Certificate) string {
+	switch certificate.SignatureAlgorithm {
+	case x509.SHA384WithRSA:
+		return "RS384"
+	case x509.SHA512WithRSA:
+		return "RS512"
+	case x509.SHA256WithRSAPSS:
+		return "PS256"
+	case x509.SHA384WithRSAPSS:
+		return "PS384"
+	case x509.SHA512WithRSAPSS:
+		return "PS512"
+	case x509.ECDSAWithSHA256:
+		return "ES256"
+	case x509.ECDSAWithSHA384:
+		return "ES384"
+	case x509.ECDSAWithSHA512:
+		return "ES512"
+	case x509.PureEd25519:
+		return "EdDSA"
+	}
+	return "RS256"
 }
 
 func GetWebFinger(resource string, rels []string, host string, applicationName string) (WebFinger, error) {
@@ -433,7 +579,7 @@ func GetWebFinger(resource string, rels []string, host string, applicationName s
 }
 
 func GetDeviceAuthResponse(deviceCode string, userCode string, cancelToken string, host string, expiresIn int) DeviceAuthResponse {
-	originFrontend, _ := getOriginFromHost(host)
+	originFrontend, _ := GetOriginFromHost(host)
 
 	return DeviceAuthResponse{
 		DeviceCode:      deviceCode,

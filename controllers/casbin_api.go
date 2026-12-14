@@ -73,12 +73,6 @@ func (c *ApiController) Enforce() {
 			return
 		}
 
-		err = object.CheckEnforcerEdition(enforcer.Enforcer, [][]interface{}{request})
-		if err != nil {
-			c.ResponseError(err.Error())
-			return
-		}
-
 		res := []bool{}
 		keyRes := []string{}
 
@@ -138,7 +132,17 @@ func (c *ApiController) Enforce() {
 			return
 		}
 	} else if resourceId != "" {
-		permissions, err = object.GetPermissionsByResource(resourceId)
+		isGlobalAdmin, user := c.isGlobalAdmin()
+		if user == nil {
+			c.ResponseError(c.T("auth:Unauthorized operation"))
+			return
+		}
+
+		permissionOwner := user.Owner
+		if isGlobalAdmin {
+			permissionOwner = ""
+		}
+		permissions, err = object.GetPermissionsByResource(permissionOwner, resourceId)
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
@@ -215,12 +219,6 @@ func (c *ApiController) BatchEnforce() {
 
 	if enforcerId != "" {
 		enforcer, err := object.GetInitializedEnforcer(enforcerId)
-		if err != nil {
-			c.ResponseError(err.Error())
-			return
-		}
-
-		err = object.CheckEnforcerEdition(enforcer.Enforcer, requests)
 		if err != nil {
 			c.ResponseError(err.Error())
 			return

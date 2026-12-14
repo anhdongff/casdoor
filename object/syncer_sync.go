@@ -65,6 +65,7 @@ func (syncer *Syncer) syncUsers() error {
 
 		if _, ok := myUsers[primary]; !ok {
 			newUser := syncer.createUserFromOriginalUser(oUser, affiliationMap)
+			newUser.Hash = syncer.calculateHash(oUser)
 			fmt.Printf("New user: %v\n", newUser)
 			newUsers = append(newUsers, newUser)
 		} else {
@@ -84,7 +85,7 @@ func (syncer *Syncer) syncUsers() error {
 				}
 			} else {
 				if user.PreHash == oHash {
-					if !syncer.IsReadOnly {
+					if syncer.writesUsersBack() {
 						updatedOUser := syncer.createOriginalUserFromUser(user)
 
 						fmt.Printf("Update from user to oUser: %v\n", updatedOUser)
@@ -125,7 +126,7 @@ func (syncer *Syncer) syncUsers() error {
 	}
 
 	if len(newUsers) != 0 {
-		_, err = AddUsersInBatch(newUsers)
+		_, err = addUsersInBatch(newUsers, true)
 		if err != nil {
 			return err
 		}
@@ -136,7 +137,7 @@ func (syncer *Syncer) syncUsers() error {
 		}
 	}
 
-	if !syncer.IsReadOnly {
+	if syncer.writesUsersBack() {
 		for _, user := range users {
 			primary := syncer.getUserValue(user, key)
 			if _, ok := myOUsers[primary]; !ok {

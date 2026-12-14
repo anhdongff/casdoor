@@ -73,7 +73,10 @@ func GetSyncerProvider(syncer *Syncer) SyncerProvider {
 	case "Okta":
 		return &OktaSyncerProvider{Syncer: syncer}
 	case "Plugin":
-		return &PluginSyncerProvider{Syncer: syncer}
+		if NewPluginSyncerProviderHook != nil {
+			return NewPluginSyncerProviderHook(syncer)
+		}
+		return &DatabaseSyncerProvider{Syncer: syncer}
 	case "SCIM":
 		return &SCIMSyncerProvider{Syncer: syncer}
 	case "AWS IAM":
@@ -85,5 +88,18 @@ func GetSyncerProvider(syncer *Syncer) SyncerProvider {
 	default:
 		// Default to database syncer for "Database" type and any others
 		return &DatabaseSyncerProvider{Syncer: syncer}
+	}
+}
+
+func (syncer *Syncer) writesUsersBack() bool {
+	if syncer.IsReadOnly {
+		return false
+	}
+
+	switch GetSyncerProvider(syncer).(type) {
+	case *DatabaseSyncerProvider, *KeycloakSyncerProvider:
+		return true
+	default:
+		return false
 	}
 }

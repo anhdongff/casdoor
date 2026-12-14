@@ -7,6 +7,7 @@ import {WeChatQrDialog, needsWeChatQrDialog} from "@/components/auth/WeChatQrDia
 import * as AuthBackend from "@/backend/AuthBackend";
 import * as Provider from "@/auth/Provider";
 import * as Setting from "@/lib/setting";
+import {hasPluginScript, runPluginSignIn} from "@/ee/lib/plugin-signin";
 
 interface ProviderButtonsProps {
   application: any;
@@ -36,7 +37,7 @@ function goToSamlUrl(provider: any, search: string) {
   const redirectUri = `${Setting.getOriginUrl()}/callback/saml`;
 
   const relayState = `${clientId}&${state}&${provider.name}&${realRedirectUri}&${redirectUri}`;
-  AuthBackend.getSamlLogin(`${provider.owner}/${provider.name}`, btoa(relayState)).then((res: any) => {
+  AuthBackend.getSamlLogin(`${provider.owner}/${provider.name}`, btoa(relayState), params.get("login_hint") ?? "").then((res: any) => {
     if (res.status !== "ok") {
       Setting.showMessage("error", res.msg);
       return;
@@ -73,6 +74,10 @@ export function ProviderButtons({application, method, rule, onBeforeClick, onPro
     }
     if (needsWeChatQrDialog(provider)) {
       setWechatItem(providerItem);
+      return;
+    }
+    if (hasPluginScript(provider)) {
+      runPluginSignIn(application, provider, method);
       return;
     }
 

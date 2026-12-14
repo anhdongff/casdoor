@@ -90,6 +90,18 @@ export const PERMISSION_RESOURCE_TYPES: EnumMap = {
   "TreeNode": {i18nKey: "permission:TreeNode"},
   "Custom": {i18nKey: "general:Custom"},
   "API": {i18nKey: "API"},
+  "MCP tool": {i18nKey: "permission:MCP tool"},
+};
+
+/** an "MCP tool" permission lets its users and agents call the tool through the MCP gateway */
+export const PERMISSION_MCP_ACTIONS: EnumMap = {
+  "Call": {i18nKey: "entry:Call"},
+};
+
+export const PERMISSION_CONDITION_OPERATORS: EnumMap = {
+  "Equals": {i18nKey: "permission:Equals"},
+  "Not equals": {i18nKey: "permission:Not equals"},
+  "Starts with": {i18nKey: "permission:Starts with"},
 };
 
 export const COUPON_DISCOUNT_TYPES: EnumMap = {
@@ -137,6 +149,14 @@ export const PROVIDER_CODE_RULES: EnumMap = {
 };
 
 /** which of the user's identifiers an external account may bind to */
+export const PROVIDER_REQUIRED_CONTACTS: EnumMap = {
+  "None": {i18nKey: "general:None"},
+  "Phone": {i18nKey: "general:Phone"},
+  "Email": {i18nKey: "general:Email"},
+  "Phone or Email": {i18nKey: "general:Phone or Email"},
+  "Phone and Email": {i18nKey: "general:Phone and Email"},
+};
+
 export const PROVIDER_BINDING_RULES: EnumMap = {
   "Email": {i18nKey: "general:Email"},
   "Name": {i18nKey: "general:Name"},

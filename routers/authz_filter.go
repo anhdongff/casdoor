@@ -15,8 +15,10 @@
 package routers
 
 import (
+	"bytes"
 	stdcontext "context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -26,6 +28,7 @@ import (
 	"github.com/beego/beego/v2/core/logs"
 	"github.com/casdoor/casdoor/conf"
 	"github.com/casdoor/casdoor/controllers"
+	"github.com/casdoor/casdoor/ee"
 	"github.com/casdoor/casdoor/mcpself"
 	"github.com/casdoor/casdoor/object"
 
@@ -37,6 +40,7 @@ import (
 var orgOwnerObject = []string{
 	"-organization",
 	"-syncer",
+	"-migration",
 	"-webhook",
 	"-application",
 	"-token",
@@ -51,6 +55,8 @@ var organizationParamObject = []string{
 	"/api/get-syncers",
 	"/api/get-syncer",
 	"/api/run-syncer",
+	"/api/get-migrations",
+	"/api/get-migration",
 	"/api/get-tokens",
 	"/api/get-token",
 	"/api/get-webhooks",
@@ -130,6 +136,26 @@ func ownerNameFromForm(ctx *context.Context) (string, string) {
 	return ctx.Request.Form.Get("owner"), ctx.Request.Form.Get("name")
 }
 
+var provisioningObject = []string{
+	"/api/test-provisioning",
+	"/api/sync-provisioning",
+	"/api/retry-provisioning",
+	"/api/get-provisioned-accounts",
+	"/api/get-provisioning-tasks",
+	"/api/test-federated-token",
+}
+
+func getProvisioningObject(ctx *context.Context) (string, string, error) {
+	application, err := object.GetApplication(ctx.Input.Query("id"))
+	if err != nil {
+		return "", "", err
+	}
+	if application == nil {
+		return "", "", nil
+	}
+	return application.Organization, application.Name, nil
+}
+
 func checkIsOrgOwnerObject(urlPath string) bool {
 	for _, suffix := range orgOwnerObject {
 		if strings.HasSuffix(urlPath, suffix) || strings.Contains(urlPath, suffix+"s") {
@@ -169,6 +195,10 @@ func getUsername(ctx *context.Context) (username string) {
 			logs.Error("Failed to clear expired session, error: %s", err)
 		}
 		return ""
+	}
+
+	if username != "" && sessionData.SlidingHours > 0 {
+		extendSlidingSession(ctx, sessionData)
 	}
 
 	return
@@ -219,6 +249,20 @@ func getRunSyncerObject(ctx *context.Context) (string, string, error) {
 func getObject(ctx *context.Context) (string, string, error) {
 	method := ctx.Request.Method
 	path := getRequestPath(ctx)
+
+	// an application row is owned by "admin", the provisioning of an application is authorized by its organization
+	if util.InSlice(provisioningObject, path) {
+		return getProvisioningObject(ctx)
+	}
+	// the controller imports the applications into the organization of the admin who uploads them
+	if path == "/api/upload-applications" {
+		username := getUsername(ctx)
+		if username == "" {
+			return "", "", nil
+		}
+		owner, _ := util.GetOwnerAndNameFromIdNoCheck(username)
+		return owner, "", nil
+	}
 
 	if strings.HasPrefix(path, "/api/server/") {
 		return ctx.Input.Param(":owner"), ctx.Input.Param(":name"), nil
@@ -290,7 +334,7 @@ func getObject(ctx *context.Context) (string, string, error) {
 
 		return "", "", nil
 	} else {
-		if path == "/api/run-syncer" {
+		if path == "/api/run-syncer" || path == "/api/run-migration" {
 			return getRunSyncerObject(ctx)
 		}
 
@@ -306,6 +350,17 @@ func getObject(ctx *context.Context) (string, string, error) {
 			for _, param := range []string{"permissionId", "modelId", "enforcerId"} {
 				if id := ctx.Input.Query(param); id != "" {
 					return util.GetOwnerAndNameFromIdWithError(id)
+				}
+			}
+
+			// a resource ID has no owner, the controller checks the permissions of the caller's organization
+			if ctx.Input.Query("resourceId") != "" {
+				user, err := object.GetUserOrAppUser(getUsername(ctx))
+				if err != nil {
+					return "", "", err
+				}
+				if user != nil {
+					return user.Owner, "", nil
 				}
 			}
 		}
@@ -342,24 +397,71 @@ func getObjectFromBody(ctx *context.Context, path string) (string, string) {
 		return ctx.Request.Form.Get("owner"), ctx.Request.Form.Get("name")
 	}
 
+	if items, ok := getBodyItems(body); ok {
+		for _, item := range items {
+			owner, name, ok := getObjectFromJson(item, path)
+			if ok && owner != "" {
+				return owner, name
+			}
+		}
+		return ownerNameFromForm(ctx)
+	}
+
+	owner, name, ok := getObjectFromJson(body, path)
+	if !ok {
+		// Form-urlencoded, multipart, or other non-JSON body (common for web FormData).
+		return ownerNameFromForm(ctx)
+	}
+	return owner, name
+}
+
+func getObjectsFromBody(ctx *context.Context, path string) []Object {
+	items, ok := getBodyItems(ctx.Input.RequestBody)
+	if !ok {
+		return nil
+	}
+
+	objects := []Object{}
+	for _, item := range items {
+		owner, name, ok := getObjectFromJson(item, path)
+		if ok {
+			objects = append(objects, Object{Owner: owner, Name: name})
+		}
+	}
+	return objects
+}
+
+func getBodyItems(body []byte) ([]json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
+
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, false
+	}
+	return items, true
+}
+
+func getObjectFromJson(body []byte, path string) (string, string, bool) {
 	if checkIsOrgOwnerObject(path) && !strings.HasSuffix(path, "-organization") {
 		var objWithOrg ObjectWithOrg
 		err := json.Unmarshal(body, &objWithOrg)
 		if err != nil {
-			return ownerNameFromForm(ctx)
+			return "", "", false
 		}
-		return objWithOrg.Organization, objWithOrg.Name
+		return objWithOrg.Organization, objWithOrg.Name, true
 	}
 
 	var obj Object
 	err := json.Unmarshal(body, &obj)
 	if err != nil {
-		// Form-urlencoded, multipart, or other non-JSON body (common for web FormData).
-		return ownerNameFromForm(ctx)
+		return "", "", false
 	}
 
 	if strings.HasSuffix(path, "-organization") {
-		return obj.Name, obj.Name
+		return obj.Name, obj.Name, true
 	}
 
 	if path == "/api/delete-resource" {
@@ -369,7 +471,7 @@ func getObjectFromBody(ctx *context.Context, path string) (string, string) {
 		}
 	}
 
-	return obj.Owner, obj.Name
+	return obj.Owner, obj.Name, true
 }
 
 // getObjects returns every object the request may act on. The authorization layer
@@ -379,7 +481,7 @@ func getObjectFromBody(ctx *context.Context, path string) (string, string) {
 // of their own organization and executed against another organization's object.
 func getObjects(ctx *context.Context) ([]Object, error) {
 	path := getRequestPath(ctx)
-	if path == "/api/mcp" && ctx.Request.Method == http.MethodPost {
+	if object.IsBuiltinMcpPath(path) && ctx.Request.Method == http.MethodPost {
 		objects, err := getMcpObjects(ctx)
 		if err != nil {
 			return nil, err
@@ -414,6 +516,10 @@ func getObjects(ctx *context.Context) ([]Object, error) {
 
 	bodyOwner, bodyName := getObjectFromBody(ctx, path)
 	objects = appendObject(objects, bodyOwner, bodyName)
+
+	for _, obj := range getObjectsFromBody(ctx, path) {
+		objects = appendObject(objects, obj.Owner, obj.Name)
+	}
 
 	formOwner, formName := ownerNameFromForm(ctx)
 	objects = appendObject(objects, formOwner, formName)
@@ -458,6 +564,10 @@ func getUrlPath(ctx *context.Context) string {
 		return "/scim"
 	}
 
+	if object.IsBuiltinMcpPath(urlPath) {
+		return "/api/mcp"
+	}
+
 	if strings.HasPrefix(urlPath, "/api/login/oauth") {
 		return "/api/login/oauth"
 	}
@@ -489,8 +599,14 @@ func getExtraInfo(ctx *context.Context, urlPath string) map[string]interface{} {
 			return nil
 		}
 
-		return map[string]interface{}{
+		extra = map[string]interface{}{
 			"detailPathUrl": req.Method,
+		}
+
+		// a tool that an extension adds calls the REST APIs inside the server, each call is authorized by itself
+		var params mcpself.McpCallToolParams
+		if req.Method == "tools/call" && json.Unmarshal(req.Params, &params) == nil && mcpself.IsExtraTool(params.Name) {
+			extra["isExtraTool"] = true
 		}
 	}
 	return extra
@@ -527,6 +643,14 @@ func getImpersonateUser(ctx *context.Context, subOwner, subName, username string
 
 func ApiFilter(ctx *context.Context) {
 	urlPath := getUrlPath(ctx)
+	// the MCP server has no SSE stream to open with GET, so the Streamable HTTP transport requires 405 for it
+	if urlPath == "/api/mcp" && ctx.Request.Method != http.MethodPost && ctx.Request.Method != http.MethodOptions {
+		ctx.Output.Header("Allow", http.MethodPost)
+		ctx.Output.SetStatus(http.StatusMethodNotAllowed)
+		ctx.Output.Body([]byte{})
+		return
+	}
+
 	// before the subject is read: it may sign out a session left by another application's token
 	if !checkDynamicClientSession(ctx, urlPath) {
 		return
@@ -554,45 +678,15 @@ func ApiFilter(ctx *context.Context) {
 	}
 
 	method := ctx.Request.Method
-	extraInfo := getExtraInfo(ctx, urlPath)
-
-	objects := []Object{{}}
-	if urlPath != "/api/get-app-login" && urlPath != "/api/get-resource" {
-		var err error
-		objects, err = getObjects(ctx)
-		if err != nil {
-			responseError(ctx, err.Error())
-			return
-		}
-	}
-	objOwner, objName := objects[0].Owner, objects[0].Name
-
 	if strings.HasPrefix(urlPath, "/api/notify-payment") {
 		urlPath = "/api/notify-payment"
 	}
+	extraInfo := getExtraInfo(ctx, urlPath)
 
-	isAllowed := true
-	for _, obj := range objects {
-		allowed, err := authz.IsAllowed(subOwner, subName, method, urlPath, obj.Owner, obj.Name, extraInfo)
-		if err != nil {
-			responseError(ctx, err.Error())
-			return
-		}
-
-		if !allowed {
-			isAllowed = false
-			objOwner, objName = obj.Owner, obj.Name
-			break
-		}
-	}
-
-	// the separation of the system, security and audit admins narrows what an allowed admin may do
-	if isAllowed {
-		err := object.CheckAdminDuty(subOwner, subName, method, urlPath, objOwner, objName)
-		if dutyErr, ok := err.(*object.AdminDutyError); ok {
-			responseError(ctx, translateAdminDutyError(ctx, dutyErr))
-			return
-		}
+	isAllowed, objOwner, objName, err := authorizeRequest(ctx, subOwner, subName, method, urlPath, extraInfo)
+	if err != nil {
+		responseError(ctx, err.Error())
+		return
 	}
 
 	if method != "GET" && !strings.HasSuffix(urlPath, "-entry") {
@@ -642,6 +736,77 @@ func ApiFilter(ctx *context.Context) {
 	}
 }
 
+// authorizeRequest tells whether the subject may make the request, and the object that decided it
+func authorizeRequest(ctx *context.Context, subOwner string, subName string, method string, urlPath string, extraInfo map[string]interface{}) (bool, string, string, error) {
+	objects := []Object{{}}
+	if urlPath != "/api/get-app-login" && urlPath != "/api/get-resource" {
+		var err error
+		objects, err = getObjects(ctx)
+		if err != nil {
+			return false, "", "", err
+		}
+	}
+	objOwner, objName := objects[0].Owner, objects[0].Name
+
+	isAllowed := true
+	for _, obj := range objects {
+		allowed, err := authz.IsAllowed(subOwner, subName, method, urlPath, obj.Owner, obj.Name, extraInfo)
+		if err != nil {
+			return false, "", "", err
+		}
+
+		if !allowed {
+			isAllowed = false
+			objOwner, objName = obj.Owner, obj.Name
+			break
+		}
+	}
+
+	// a delegated admin may administer the users, groups and applications in their scope, the controllers check
+	// the objects against the scope
+	scope, err := checkDelegatedAdmin(ctx, subOwner, subName, method, urlPath, objects)
+	if err != nil {
+		return false, "", "", err
+	}
+	if scope != nil && !isAllowed {
+		isAllowed = true
+		objOwner, objName = objects[0].Owner, objects[0].Name
+	}
+
+	// the separation of the system, security and audit admins narrows what an allowed admin may do
+	if isAllowed {
+		err := ee.CheckAdminDuty(subOwner, subName, method, urlPath, objOwner, objName)
+		if dutyErr, ok := err.(*ee.AdminDutyError); ok {
+			return false, "", "", errors.New(translateAdminDutyError(ctx, dutyErr))
+		}
+	}
+
+	return isAllowed, objOwner, objName, nil
+}
+
+// authorizeInternalRequest authorizes a request that a tool of the MCP server makes to the REST API inside the server,
+// for the user of the tool call, as the same request from outside would be
+func authorizeInternalRequest(ctx *context.Context) error {
+	subOwner, subName := "anonymous", "anonymous"
+	if username, _ := ctx.Input.GetData("currentUserId").(string); username != "" {
+		subOwner, subName = util.GetOwnerAndNameFromIdNoCheck(username)
+	}
+
+	urlPath := getUrlPath(ctx)
+	isAllowed, _, _, err := authorizeRequest(ctx, subOwner, subName, ctx.Request.Method, urlPath, nil)
+	if err != nil {
+		return err
+	}
+	if !isAllowed {
+		return errors.New(T(ctx, "auth:Unauthorized operation"))
+	}
+	return nil
+}
+
+func init() {
+	mcpself.AuthorizeRequestHook = authorizeInternalRequest
+}
+
 // dynamicClientApis are the only APIs a session signed in with the access token of a dynamically
 // registered client may call: anyone can register such a client and get users to authorize it
 var dynamicClientApis = []string{
@@ -672,7 +837,8 @@ func checkDynamicClientSession(ctx *context.Context, urlPath string) bool {
 		responseError(ctx, err.Error())
 		return false
 	}
-	if application == nil || isClientSessionApiAllowed(application, getSessionUser(ctx), urlPath) {
+	// the application is gone (e.g. a dynamic client deleted itself): the session can no longer be limited by it
+	if application != nil && isClientSessionApiAllowed(application, getSessionUser(ctx), urlPath) {
 		return true
 	}
 
@@ -699,8 +865,11 @@ func isRestrictedClientSession(ctx *context.Context) (bool, error) {
 	}
 
 	application, err := object.GetApplicationByClientId(aud)
-	if err != nil || application == nil {
+	if err != nil {
 		return false, err
+	}
+	if application == nil {
+		return true, nil
 	}
 	return !isClientSessionApiAllowed(application, getSessionUser(ctx), "/login/oauth/authorize"), nil
 }
@@ -763,7 +932,7 @@ func formatExtraInfo(extra map[string]interface{}) string {
 }
 
 // translateAdminDutyError names each message literally, for the i18n generator
-func translateAdminDutyError(ctx *context.Context, err *object.AdminDutyError) string {
+func translateAdminDutyError(ctx *context.Context, err *ee.AdminDutyError) string {
 	switch err.Key {
 	case "The audit admin can only view, not change anything":
 		return T(ctx, "enterprise:The audit admin can only view, not change anything")

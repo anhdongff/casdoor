@@ -102,7 +102,13 @@ func (c *ApiController) UpdateModel() {
 		return
 	}
 
-	if err = object.CheckModelEdition(&model); err != nil {
+	oldModel, err := object.GetModel(id)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = object.CheckModelEdition(&model, oldModel); err != nil {
 		c.ResponseError(err.Error())
 		return
 	}
@@ -126,12 +132,12 @@ func (c *ApiController) AddModel() {
 		return
 	}
 
-	if err = object.CheckModelEdition(&model); err != nil {
+	if err = object.CheckModelEdition(&model, nil); err != nil {
 		c.ResponseError(err.Error())
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.AddModelWithCheck(&model))
+	c.Data["json"] = WrapActionResponse(object.AddModelWithCheck(&model))
 	c.ServeJSON()
 }
 
@@ -150,6 +156,6 @@ func (c *ApiController) DeleteModel() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.DeleteModel(&model))
+	c.Data["json"] = WrapActionResponse(object.DeleteModel(&model))
 	c.ServeJSON()
 }

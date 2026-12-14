@@ -274,14 +274,18 @@ func GetMaskedApplication(application *Application, userId string) *Application 
 				return application
 			}
 
-			if user.Owner == application.Organization {
+			if user.Owner == application.Organization || (application.OrganizationObj != nil && user.Owner == application.OrganizationObj.Name) {
 				isOrgUser = true
 			}
 		}
 	}
 
 	application.ClientSecret = "***"
+	if application.PreviousClientSecret != "" {
+		application.PreviousClientSecret = "***"
+	}
 	application.ClientCert = "***"
+	application.Provisioning = nil
 	application.Cert = "***"
 	application.RegistrationAccessToken = "***"
 	application.IpWhitelist = "***"
@@ -375,6 +379,7 @@ func GetMaskedApplication(application *Application, userId string) *Application 
 		application.OrganizationObj.UserBalance = -1
 		application.OrganizationObj.BalanceCredit = -1
 		application.OrganizationObj.SecurityPolicy = application.OrganizationObj.SecurityPolicy.getPublic()
+		application.OrganizationObj.EnterprisePolicy = application.OrganizationObj.EnterprisePolicy.getPublic()
 
 		if !isOrgUser {
 			application.OrganizationObj.MfaItems = nil
@@ -501,8 +506,8 @@ func CheckApplicationCustomHtml(application *Application, oldApplication *Applic
 		if prefixes == nil {
 			prefixes = getCssUrlPrefixes()
 		}
-		if !isHtmlSafeFor(text, prefixes) {
-			unsafeFields = append(unsafeFields, field)
+		if unsafeHtml := getUnsafeHtml(text, prefixes); unsafeHtml != "" {
+			unsafeFields = append(unsafeFields, fmt.Sprintf("%s (%s)", field, unsafeHtml))
 		}
 	}
 	checkCss := func(field string, css string, oldCss string) {
@@ -565,7 +570,7 @@ func CheckApplicationCustomHtml(application *Application, oldApplication *Applic
 		return fmt.Errorf("the %s of the application runs as it is because custom scripts are enabled, so only a global admin can change it", strings.Join(scriptFields, ", "))
 	}
 	if len(unsafeFields) > 0 {
-		return fmt.Errorf("the %s of the application uses HTML or loads files that this Casdoor only lets a global admin set: scripts, forms and event handlers are not allowed, and images and fonts must come from this Casdoor, its storage providers or a URL in formCssAllowedUrls", strings.Join(unsafeFields, ", "))
+		return fmt.Errorf("the %s of the application uses HTML or loads files that this Casdoor only lets a global admin set: scripts, forms and event handlers are not allowed, other elements have to be allowed in the global settings, and images, fonts and frames must come from this Casdoor, its storage providers or a URL allowed in the global settings", strings.Join(unsafeFields, ", "))
 	}
 	return nil
 }
@@ -601,7 +606,7 @@ var (
 )
 
 // getCssUrlPrefixes adds the operator's own places to the built-in ones: this Casdoor's origin, the
-// global storage providers and the formCssAllowedUrls setting.
+// global storage providers, the allowed URLs of the global settings and formCssAllowedUrls in app.conf.
 func getCssUrlPrefixes() []string {
 	prefixes := append([]string{}, cssUrlPrefixes...)
 	addPrefix := func(prefix string) {
@@ -620,6 +625,9 @@ func getCssUrlPrefixes() []string {
 
 	addPrefix(conf.GetConfigString("origin"))
 	for _, prefix := range strings.Split(conf.GetConfigString("formCssAllowedUrls"), ",") {
+		addPrefix(prefix)
+	}
+	for _, prefix := range conf.GetCustomHtmlAllowedUrls() {
 		addPrefix(prefix)
 	}
 	providers, err := GetProvidersByCategory("admin", "Storage")
@@ -711,6 +719,16 @@ func isCustomSignupItem(item *SignupItem) bool {
 
 func (application *Application) GetId() string {
 	return fmt.Sprintf("%s/%s", application.Owner, application.Name)
+}
+
+// FormFillExtensionRedirectUri is where Chrome hands the OAuth sign-in of the Casdoor browser extension from the
+// Chrome Web Store back to it. Only that extension can receive it, so the authorization code flow of every application
+// accepts it, and the users of any application can sign in to the extension without setting it up.
+const FormFillExtensionRedirectUri = "https://bnjbegmkpjbcpneclidlbloadenondlm.chromiumapp.org/"
+
+// IsOAuthRedirectUriValid tells whether an authorization code may be sent to the redirect URI
+func (application *Application) IsOAuthRedirectUriValid(redirectUri string) bool {
+	return redirectUri == FormFillExtensionRedirectUri || application.IsRedirectUriValid(redirectUri)
 }
 
 func (application *Application) IsRedirectUriValid(redirectUri string) bool {

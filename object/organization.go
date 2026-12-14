@@ -77,6 +77,8 @@ type Organization struct {
 	DefaultTokenFields     []string   `xorm:"varchar(1000)" json:"defaultTokenFields"`
 	UserTypes              []string   `xorm:"mediumtext" json:"userTypes"`
 	Tags                   []string   `xorm:"mediumtext" json:"tags"`
+	BlockedEmailDomains    []string   `xorm:"mediumtext" json:"blockedEmailDomains"`
+	BlockDisposableEmails  bool       `xorm:"bool" json:"blockDisposableEmails"`
 	Languages              []string   `xorm:"varchar(255)" json:"languages"`
 	ThemeData              *ThemeData `xorm:"json" json:"themeData"`
 	MasterPassword         string     `xorm:"varchar(200)" json:"masterPassword"`
@@ -84,6 +86,7 @@ type Organization struct {
 	MasterVerificationCode string     `xorm:"varchar(100)" json:"masterVerificationCode"`
 	IpWhitelist            string     `xorm:"varchar(200)" json:"ipWhitelist"`
 	TrustedDbHosts         string     `xorm:"varchar(500)" json:"trustedDbHosts"`
+	IsTrusted              bool       `xorm:"bool" json:"isTrusted"`
 	InitScore              int        `json:"initScore"`
 	EnableSoftDeletion     bool       `json:"enableSoftDeletion"`
 	IsProfilePublic        bool       `json:"isProfilePublic"`
@@ -107,8 +110,9 @@ type Organization struct {
 	DcrPolicy    string                 `xorm:"varchar(100)" json:"dcrPolicy"`
 	IdJagIssuers []*FederatedCredential `xorm:"mediumtext" json:"idJagIssuers"`
 
-	SecurityPolicy   *SecurityPolicy   `xorm:"json" json:"securityPolicy"`
-	EnterprisePolicy *EnterprisePolicy `xorm:"json" json:"enterprisePolicy"`
+	SecurityPolicy   *SecurityPolicy    `xorm:"json" json:"securityPolicy"`
+	EnterprisePolicy *EnterprisePolicy  `xorm:"json" json:"enterprisePolicy"`
+	DeviceTrust      *DeviceTrustPolicy `xorm:"json" json:"deviceTrust"`
 
 	LdapAttributes     []string `xorm:"mediumtext" json:"ldapAttributes"`
 	EnableLdapPassword bool     `xorm:"bool" json:"enableLdapPassword"`
@@ -308,6 +312,7 @@ func UpdateOrganization(id string, organization *Organization, isGlobalAdmin boo
 
 	if !isGlobalAdmin {
 		organization.TrustedDbHosts = org.TrustedDbHosts
+		organization.IsTrusted = org.IsTrusted
 		organization.NavItems = org.NavItems
 		organization.UserNavItems = org.UserNavItems
 		organization.WidgetItems = org.WidgetItems
@@ -347,6 +352,8 @@ func UpdateOrganization(id string, organization *Organization, isGlobalAdmin boo
 	if err != nil {
 		return false, err
 	}
+	clearSecurityPolicyCache(name)
+	clearDeviceTrustPolicyCache(name)
 
 	return affected != 0, nil
 }
@@ -374,6 +381,17 @@ func checkReservedOrganizationName(name string) error {
 		return fmt.Errorf("the organization name: %s is reserved", name)
 	}
 	return nil
+}
+
+func CheckPasswordObfuscator(passwordObfuscatorType string, passwordObfuscatorKey string, lang string) error {
+	keyLength, err := util.CheckPasswordObfuscator(passwordObfuscatorType, passwordObfuscatorKey)
+	if err == nil {
+		return nil
+	}
+	if keyLength == 0 {
+		return fmt.Errorf(i18n.Translate(lang, "organization:Unsupported password obfuscator: %s"), passwordObfuscatorType)
+	}
+	return fmt.Errorf(i18n.Translate(lang, "organization:The %s password obfuscator key should be %d hexadecimal characters"), passwordObfuscatorType, keyLength)
 }
 
 func AddOrganization(organization *Organization) (bool, error) {
@@ -831,6 +849,12 @@ func IsNeedPromptMfa(org *Organization, user *User) bool {
 				return true
 			}
 			if item.Name == TotpType && user.TotpSecret == "" {
+				return true
+			}
+			if item.Name == RadiusType && !user.MfaRadiusEnabled {
+				return true
+			}
+			if item.Name == PushType && !user.MfaPushEnabled {
 				return true
 			}
 		}

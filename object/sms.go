@@ -15,6 +15,7 @@
 package object
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -40,7 +41,7 @@ func getSmsClient(provider *Provider) (sender.SmsClient, error) {
 		if err != nil {
 			return nil, err
 		}
-		client = action.NewSmsClient(provider.SubType, module, hosts, provider.getActionConfig())
+		client = action.NewSmsClient(provider.SubType, module, hosts, provider.GetActionConfig())
 	} else if provider.Type == sender.Twilio {
 		// For Twilio, the message body is pre-formatted in SendSms using the template.
 		// Pass "%s" as the template so go-sms-sender's fmt.Sprintf passes the content through unchanged.
@@ -76,16 +77,60 @@ func SendSms(provider *Provider, content string, phoneNumbers ...string) error {
 		}
 	}
 
+	minutes := strconv.FormatInt(conf.GetVerificationCodeTimeout(), 10)
 	params := map[string]string{}
 	if provider.Type == sender.TencentCloud {
-		params["0"] = content
+		names, err := parseSmsTemplateParams(provider.TemplateParams)
+		if err != nil {
+			return err
+		}
+		for i, name := range names {
+			if name == "minutes" {
+				params[strconv.Itoa(i)] = minutes
+			} else {
+				params[strconv.Itoa(i)] = content
+			}
+		}
 	} else {
 		params["code"] = content
 		if provider.Type == "Alibaba Cloud PNVS SMS" {
-			params["min"] = strconv.FormatInt(conf.GetVerificationCodeTimeout(), 10)
+			params["min"] = minutes
 		}
 	}
 
 	err = client.SendMessage(params, phoneNumbers...)
 	return err
+}
+
+func parseSmsTemplateParams(templateParams string) ([]string, error) {
+	names := []string{}
+	for _, name := range strings.Split(strings.ReplaceAll(templateParams, "，", ","), ",") {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" {
+			continue
+		}
+		if name != "code" && name != "minutes" {
+			return nil, fmt.Errorf("unsupported SMS template parameter: %s, the supported parameters are code and minutes", name)
+		}
+		names = append(names, name)
+	}
+
+	if len(names) == 0 {
+		names = []string{"code"}
+	}
+	return names, nil
+}
+
+func normalizeSmsTemplateParams(provider *Provider) error {
+	if provider.Type != sender.TencentCloud || provider.TemplateParams == "" {
+		return nil
+	}
+
+	names, err := parseSmsTemplateParams(provider.TemplateParams)
+	if err != nil {
+		return err
+	}
+
+	provider.TemplateParams = strings.Join(names, ",")
+	return nil
 }

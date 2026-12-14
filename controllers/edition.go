@@ -27,15 +27,15 @@ const editionRequiredCode = "edition-required"
 func (c *ApiController) ServeJSON(encoding ...bool) error {
 	switch resp := c.Data["json"].(type) {
 	case *Response:
-		c.localizeEditionError(resp)
+		c.LocalizeEditionError(resp)
 	case Response:
-		c.localizeEditionError(&resp)
+		c.LocalizeEditionError(&resp)
 		c.Data["json"] = resp
 	}
 	return c.Controller.ServeJSON(encoding...)
 }
 
-func (c *ApiController) localizeEditionError(resp *Response) {
+func (c *ApiController) LocalizeEditionError(resp *Response) {
 	if resp == nil || resp.Status != "error" {
 		return
 	}
@@ -82,8 +82,6 @@ func (c *ApiController) getEditionFeatureName(feature string) string {
 		return c.T("edition:Paid integrations")
 	case edition.FeatureTracing:
 		return c.T("edition:OpenTelemetry tracing")
-	case edition.FeatureRbac:
-		return c.T("edition:Role-based access control (RBAC)")
 	case edition.FeatureAbac:
 		return c.T("edition:Attribute-based access control (ABAC)")
 	case edition.FeatureGuomi:
@@ -110,8 +108,36 @@ func (c *ApiController) getEditionFeatureName(feature string) string {
 		return c.T("edition:Hardware OTP token import")
 	case edition.FeaturePluginIdp:
 		return c.T("edition:Identity provider plugins")
-	case edition.FeaturePluginIdv:
-		return c.T("edition:ID verification plugins")
+	case edition.FeatureFormFill:
+		return c.T("edition:Form autofill")
+	case edition.FeatureHsm:
+		return c.T("edition:Hardware security module")
+	case edition.FeatureCertLogin:
+		return c.T("edition:Certificate and UKey login")
+	case edition.FeaturePam:
+		return c.T("edition:Privileged account management")
+	case edition.FeatureAccessReview:
+		return c.T("edition:Access reviews")
+	case edition.FeatureDelegatedAdmin:
+		return c.T("edition:Delegated administration")
+	case edition.FeatureMcpApproval:
+		return c.T("edition:MCP tool call approval")
+	case edition.FeaturePqcMigration:
+		return c.T("edition:Post-quantum key migration")
+	case edition.FeatureCryptoPolicy:
+		return c.T("edition:CNSA 2.0 crypto policy")
+	case edition.FeatureMcpManagement:
+		return c.T("edition:MCP management tools")
+	case edition.FeatureMcpRollback:
+		return c.T("edition:Rollback of agent changes")
+	case edition.FeatureScimProvisioning:
+		return c.T("edition:SCIM provisioning")
+	case edition.FeatureDbProvisioning:
+		return c.T("edition:Provisioning to legacy databases")
+	case edition.FeatureTrustedOrg:
+		return c.T("edition:Trusted organizations")
+	case edition.FeatureAdaptiveRisk:
+		return c.T("edition:Adaptive risk policy")
 	default:
 		return feature
 	}

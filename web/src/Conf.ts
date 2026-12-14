@@ -64,8 +64,25 @@ export let MaxItemsForFlatMenu = 7;
 export let ThemeShowcase = false;
 export let MarketplaceUrl = "https://cdn.jsdelivr.net/gh/casdoor/casdoor-integrations@dist";
 
+// An on-premise license was sold by contract: its console does not offer the higher editions
+export let HideUpgrades = false;
+
+// A hosted instance of Casdoor Cloud: its upgrade offers lead to the change of its plan in the console of Casdoor Cloud
+export let UpgradeUrl = "";
+
+/** Whether the console leaves out the offer of an edition higher than the license gives. */
+export function isUpgradeHidden(required: string): boolean {
+  return HideUpgrades && Editions.indexOf(Edition) < Editions.indexOf(required);
+}
+
 // the links to Casdoor Cloud in the console, which a global admin can turn off in the global settings
 export let ShowCloudPromotion = true;
+
+// the elements a global admin lets organization admins use in the custom HTML of applications besides the default ones
+export let CustomHtmlAllowedTags: string[] = [];
+
+// the global setting names an Email provider for the applications that have none of their own
+export let HasDefaultEmailProvider = false;
 
 // setConfig updates the frontend configuration from backend
 export function setConfig(config: Record<string, any>) {
@@ -104,6 +121,18 @@ export function setConfig(config: Record<string, any>) {
   }
   if (config.edition) {
     setEdition(config.edition);
+  }
+  if (config.hideUpgrades !== undefined) {
+    HideUpgrades = config.hideUpgrades;
+  }
+  if (config.upgradeUrl !== undefined) {
+    UpgradeUrl = config.upgradeUrl;
+  }
+  if (Array.isArray(config.customHtmlAllowedTags)) {
+    CustomHtmlAllowedTags = config.customHtmlAllowedTags;
+  }
+  if (config.hasDefaultEmailProvider !== undefined) {
+    HasDefaultEmailProvider = config.hasDefaultEmailProvider;
   }
   if (config.editionDemoUrls !== undefined) {
     EditionDemoUrls = parseEditionDemoUrls(config.editionDemoUrls);

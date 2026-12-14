@@ -34,6 +34,9 @@ type Permission struct {
 	Groups  []string `xorm:"mediumtext" json:"groups"`
 	Roles   []string `xorm:"mediumtext" json:"roles"`
 	Domains []string `xorm:"mediumtext" json:"domains"`
+	// Agents and Conditions are for the "MCP tool" permissions of the MCP gateway
+	Agents     []string               `xorm:"mediumtext" json:"agents"`
+	Conditions []*PermissionCondition `xorm:"mediumtext" json:"conditions"`
 
 	// SourceGroups and SourceRoles are only set when the permission is resolved for a user, both being empty means it was assigned directly
 	SourceGroups []string `xorm:"-" json:"sourceGroups,omitempty"`
@@ -429,9 +432,14 @@ func GetPermissionsByRole(roleId string) ([]*Permission, error) {
 	return res, nil
 }
 
-func GetPermissionsByResource(resourceId string) ([]*Permission, error) {
+// GetPermissionsByResource returns the permissions of the organization on the resource, of all organizations when owner is empty.
+func GetPermissionsByResource(owner string, resourceId string) ([]*Permission, error) {
 	permissions := []*Permission{}
-	err := ormer.Engine.Where("resources like ?", "%"+resourceId+"\"%").Find(&permissions)
+	session := ormer.Engine.Where("resources like ?", "%"+resourceId+"\"%")
+	if owner != "" {
+		session = session.And("owner = ?", owner)
+	}
+	err := session.Find(&permissions)
 	if err != nil {
 		return permissions, err
 	}
@@ -500,7 +508,7 @@ func getPermissionsAndRolesByUser(userId string) ([]*Permission, []*Role, error)
 		}
 	}
 
-	roles, err := getRolesByUser(userId)
+	roles, err := GetRolesByUser(userId)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -586,7 +594,7 @@ func (p *Permission) GetModelAndAdapter() string {
 	return util.GetId(p.Model, p.Adapter)
 }
 
-func (p *Permission) isUserHit(name string) bool {
+func (p *Permission) IsUserHit(name string) bool {
 	targetOrg, targetName, err := util.GetOwnerAndNameFromIdWithError(name)
 	if err != nil {
 		return false
@@ -626,14 +634,14 @@ func (p *Permission) isGroupHit(userId string) bool {
 }
 
 func (p *Permission) isRoleHit(userId string) bool {
-	targetRoles, err := getRolesByUser(userId)
+	targetRoles, err := GetRolesByUser(userId)
 	if err != nil {
 		return false
 	}
 
 	for _, role := range p.Roles {
 		if role == "*" {
-			return true
+			return len(targetRoles) > 0
 		}
 
 		for _, targetRole := range targetRoles {

@@ -67,7 +67,8 @@ func generateLogoutToken(application *Application, user *User, signinToken *Toke
 		claims.Sid = GetSessionIdHash(sessionId)
 	}
 
-	cert, err := getCertByApplication(application)
+	signingApplication := getSigningApplication(application, user.Owner)
+	cert, err := GetCertByApplication(signingApplication)
 	if err != nil {
 		return "", err
 	}
@@ -76,14 +77,14 @@ func generateLogoutToken(application *Application, user *User, signinToken *Toke
 	}
 
 	var key interface{}
-	token := jwt.NewWithClaims(getJwtSigningMethod(application), claims)
-	key, err = getJwtSigningKey(token.Method, cert.PrivateKey)
+	token := jwt.NewWithClaims(getAppTokenSigningMethod(application, signingApplication), claims)
+	key, err = getAppTokenSigningKey(token.Method, application, cert)
 	if err != nil {
 		return "", err
 	}
 
-	token.Header["kid"] = cert.GetKeyId()
-	return token.SignedString(key)
+	setAppTokenKeyId(token, cert)
+	return signJwtToken(token, key)
 }
 
 // SendBackchannelLogout sends OIDC Back-Channel Logout tokens to all registered

@@ -51,7 +51,7 @@ func (c *ApiController) getMagicLinkSessionHash() string {
 // with the user to sign in, creating that user when the application's signin method
 // lets a magic link sign up.
 func (c *ApiController) checkMagicLinkSignin(authForm *form.AuthForm) (*object.User, error) {
-	application, err := object.GetApplication(fmt.Sprintf("admin/%s", authForm.Application))
+	application, err := getSigninApplication(fmt.Sprintf("admin/%s", authForm.Application), authForm.Organization)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,14 @@ func (c *ApiController) checkMagicLinkSignin(authForm *form.AuthForm) (*object.U
 		return nil, errors.New(c.T("auth:The login method: login with magic link is not enabled for the application"))
 	}
 
-	magicLink, err := object.ConsumeMagicLink(authForm.Code, c.getMagicLinkSessionHash(), application, c.GetAcceptLanguage())
+	// the page that asked for the link posts the address with the code from the mail,
+	// the link itself comes back with its token alone
+	var magicLink *object.MagicLink
+	if authForm.Username != "" {
+		magicLink, err = object.ConsumeMagicLinkCode(authForm.Username, authForm.Code, c.getMagicLinkSessionHash(), application, c.GetAcceptLanguage())
+	} else {
+		magicLink, err = object.ConsumeMagicLink(authForm.Code, c.getMagicLinkSessionHash(), application, c.GetAcceptLanguage())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +88,10 @@ func (c *ApiController) checkMagicLinkSignin(authForm *form.AuthForm) (*object.U
 
 	if user.IsDeleted || user.IsForbidden {
 		return nil, errors.New(c.T("check:The user is forbidden to sign in, please contact the administrator"))
+	}
+
+	if !application.IsCodeSigninAllowedForUser(user) {
+		return nil, errors.New(c.T("auth:Signing in with a verification code or a magic link is not enabled for your account"))
 	}
 
 	if !user.EmailVerified {
@@ -116,6 +127,10 @@ func (c *ApiController) addMagicLinkUser(application *object.Application, magicL
 	err = object.CheckEntryIp(clientIp, nil, application, organization, c.GetAcceptLanguage())
 	if err != nil {
 		return nil, err
+	}
+
+	if msg := object.CheckSignupEmailDomain(organization, magicLink.Email, c.GetAcceptLanguage()); msg != "" {
+		return nil, errors.New(msg)
 	}
 
 	// an application that asks the signup page for an invitation code is not signed up

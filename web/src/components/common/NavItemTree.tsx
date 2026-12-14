@@ -66,6 +66,8 @@ function getNavItemNodes(): TreeNode[] {
             {key: "/models", title: i18next.t("general:Models")},
             {key: "/adapters", title: i18next.t("general:Adapters")},
             {key: "/enforcers", title: i18next.t("general:Enforcers")},
+            {key: "/privileged-accounts", title: i18next.t("pam:Privileged accounts")},
+            {key: "/privileged-access", title: i18next.t("pam:Privileged access")},
           ],
         },
         {
@@ -102,6 +104,7 @@ function getNavItemNodes(): TreeNode[] {
             {key: "/settings", title: i18next.t("general:Global Settings")},
             {key: "/forms", title: i18next.t("general:Forms")},
             {key: "/syncers", title: i18next.t("general:Syncers")},
+            {key: "/migrations", title: i18next.t("general:Migrations")},
             {key: "/webhooks", title: i18next.t("general:Webhooks")},
             {key: "/webhook-events", title: i18next.t("general:Webhook Events")},
             {key: "/tickets", title: i18next.t("general:Tickets")},

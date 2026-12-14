@@ -42,7 +42,7 @@ var secretRecordKeys = []string{
 	"clientSecret", "client_secret", "clientSecret2", "accessSecret", "secret", "secretKey", "privateKey", "sslKey", "kerberosKeytab",
 	"token", "accessToken", "access_token", "refreshToken", "refresh_token", "idToken", "id_token", "registrationAccessToken",
 	"originalToken", "originalRefreshToken", "totpSecret", "masterVerificationCode",
-	"code_verifier", "passcode", "recoveryCode", "recoveryCodes",
+	"code_verifier", "passcode", "recoveryCode", "recoveryCodes", "ticket",
 }
 
 // secretRecordKeyPatterns match the per-provider OAuth tokens kept in a user's properties
@@ -58,6 +58,10 @@ var secretRecordQueries = append([]string{"id_token_hint"}, secretRecordKeys...)
 var alwaysLoggedActions = map[string]bool{
 	"logout":     true,
 	"sso-logout": true,
+	// handing out the password of a managed account
+	"get-form-fill-account": true,
+	// handing out the password of a privileged account
+	"reveal-privileged-password": true,
 }
 
 func init() {
@@ -178,6 +182,23 @@ func NewRecord(ctx *context.Context) (*Record, error) {
 		return nil, err
 	}
 
+	// the OAuth endpoints answer errors as {error, error_description} (RFC 6749 section 5.2)
+	if resp.Status == "" {
+		var tokenError TokenError
+		if json.Unmarshal(respBytes, &tokenError) == nil && tokenError.Error != "" {
+			resp.Status = "error"
+			resp.Msg = tokenError.Error
+			if tokenError.ErrorDescription != "" {
+				resp.Msg = fmt.Sprintf("%s: %s", tokenError.Error, tokenError.ErrorDescription)
+			}
+		}
+	}
+
+	statusCode := 200
+	if ctx.ResponseWriter.Status != 0 {
+		statusCode = ctx.ResponseWriter.Status
+	}
+
 	if action != "buy-product" && action != "notify-payment" {
 		resp.Data = nil
 	}
@@ -203,7 +224,7 @@ func NewRecord(ctx *context.Context) (*Record, error) {
 		Action:      action,
 		Language:    languageCode,
 		Object:      object,
-		StatusCode:  200,
+		StatusCode:  statusCode,
 		Response:    fmt.Sprintf("{status:\"%s\", msg:\"%s\"%s}", resp.Status, resp.Msg, dataResp),
 		IsTriggered: false,
 	}
@@ -243,7 +264,8 @@ func addRecord(record *Record) (int64, error) {
 
 func AddRecord(record *Record) bool {
 	if logPostOnly {
-		if record.Method == "GET" && !alwaysLoggedActions[record.Action] {
+		// an API that doesn't exist is only recorded for a caller with credentials, an integration to fix
+		if record.Method == "GET" && !alwaysLoggedActions[record.Action] && record.StatusCode != 404 {
 			return false
 		}
 	}
@@ -255,16 +277,20 @@ func AddRecord(record *Record) bool {
 	record.Owner = record.Organization
 	record.Object = maskSecrets(record.Object)
 
-	errWebhook := SendWebhooks(record)
-	if errWebhook == nil {
-		record.IsTriggered = true
-	} else {
-		fmt.Println(errWebhook)
-	}
-
+	record.IsTriggered = true
 	affected, err := addChainedRecord(record)
 	if err != nil {
 		panic(err)
+	}
+
+	errWebhook := SendWebhooks(record)
+	if errWebhook != nil {
+		fmt.Println(errWebhook)
+		record.IsTriggered = false
+		_, err = ormer.Engine.ID(record.Id).Cols("is_triggered").Update(record)
+		if err != nil {
+			fmt.Println(err)
+		}
 	}
 
 	sendAuditRecord(record)
@@ -371,6 +397,11 @@ func addWebhookRecord(webhook *Webhook, record *Record, statusCode int, respBody
 		respBody = respBody[0:300]
 	}
 
+	requestUri := webhook.Url
+	if webhook.isProviderType() {
+		requestUri = fmt.Sprintf("%s: %s", webhook.Type, webhook.Provider)
+	}
+
 	webhookRecord := &Record{
 		Owner:        record.Owner,
 		Name:         util.GenerateId(),
@@ -380,7 +411,7 @@ func addWebhookRecord(webhook *Webhook, record *Record, statusCode int, respBody
 
 		Method:      webhook.Method,
 		Action:      "send-webhook",
-		RequestUri:  webhook.Url,
+		RequestUri:  requestUri,
 		StatusCode:  statusCode,
 		Response:    respBody,
 		Language:    record.Language,
@@ -434,7 +465,17 @@ func SendWebhooks(record *Record) error {
 		}
 
 		var user *User
-		if webhook.IsUserExtended {
+		if webhook.isProviderType() {
+			if isFailedRecord(record) {
+				continue
+			}
+
+			user, err = getWebhookReceiverUser(record)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("webhook %s: failed to get user: %w", webhook.GetId(), err))
+				continue
+			}
+		} else if webhook.IsUserExtended {
 			user, err = getUser(record.Organization, record.User)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("webhook %s: failed to get user: %w", webhook.GetId(), err))

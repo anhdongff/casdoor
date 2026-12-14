@@ -120,7 +120,7 @@ func (c *ApiController) UpdateEnforcer() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.UpdateEnforcer(id, &enforcer))
+	c.Data["json"] = WrapActionResponse(object.UpdateEnforcer(id, &enforcer))
 	c.ServeJSON()
 }
 
@@ -143,7 +143,7 @@ func (c *ApiController) AddEnforcer() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.AddEnforcer(&enforcer))
+	c.Data["json"] = WrapActionResponse(object.AddEnforcer(&enforcer))
 	c.ServeJSON()
 }
 
@@ -162,7 +162,7 @@ func (c *ApiController) DeleteEnforcer() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.DeleteEnforcer(&enforcer))
+	c.Data["json"] = WrapActionResponse(object.DeleteEnforcer(&enforcer))
 	c.ServeJSON()
 }
 
@@ -258,17 +258,12 @@ func (c *ApiController) UpdatePolicy() {
 		return
 	}
 
-	if err = object.CheckPolicyEdition(policies[1].Ptype); err != nil {
-		c.ResponseError(err.Error())
-		return
-	}
-
 	affected, err := object.UpdatePolicy(id, policies[0].Ptype, util.CasbinToSlice(policies[0]), util.CasbinToSlice(policies[1]))
 	if err != nil {
 		c.ResponseError(err.Error())
 		return
 	}
-	c.Data["json"] = wrapActionResponse(affected)
+	c.Data["json"] = WrapActionResponse(affected)
 	c.ServeJSON()
 }
 
@@ -290,17 +285,12 @@ func (c *ApiController) AddPolicy() {
 		return
 	}
 
-	if err = object.CheckPolicyEdition(policy.Ptype); err != nil {
-		c.ResponseError(err.Error())
-		return
-	}
-
 	affected, err := object.AddPolicy(id, policy.Ptype, util.CasbinToSlice(policy))
 	if err != nil {
 		c.ResponseError(err.Error())
 		return
 	}
-	c.Data["json"] = wrapActionResponse(affected)
+	c.Data["json"] = WrapActionResponse(affected)
 	c.ServeJSON()
 }
 
@@ -327,7 +317,7 @@ func (c *ApiController) RemovePolicy() {
 		c.ResponseError(err.Error())
 		return
 	}
-	c.Data["json"] = wrapActionResponse(affected)
+	c.Data["json"] = WrapActionResponse(affected)
 	c.ServeJSON()
 }
 

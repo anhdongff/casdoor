@@ -24,12 +24,39 @@ import (
 
 // TestSmtpServer Test the SMTP server
 func TestSmtpServer(provider *Provider) error {
-	if err := checkTenantProviderHost(provider, provider.Host); err != nil {
-		return err
+	if provider.Type != "Microsoft Graph" {
+		if err := checkTenantProviderHost(provider, provider.Host); err != nil {
+			return err
+		}
 	}
 
 	disableTsl := strings.Contains(provider.Name, "disable_tls") || strings.Contains(provider.Name, "disable-tls")
 	sslMode := getSslMode(provider)
+	if provider.Type == "Microsoft Graph" {
+		graphEmailProvider := email.NewMicrosoftGraphEmailProvider(provider.ClientId, provider.ClientSecret, provider.CustomTokenUrl, provider.Scopes, provider.Endpoint, provider.EnableProxy)
+		restrictTenantEmailProvider(provider, graphEmailProvider)
+		_, err := graphEmailProvider.GetToken(provider.ClientId2)
+		return err
+	}
+	if provider.Type == "Gmail" {
+		gmailEmailProvider := email.NewGmailEmailProvider(provider.ClientSecret, provider.Host, provider.Port, sslMode, provider.EnableProxy)
+		restrictTenantEmailProvider(provider, gmailEmailProvider)
+		sender, err := gmailEmailProvider.Dial(provider.ClientId2)
+		if err != nil {
+			return err
+		}
+		return sender.Close()
+	}
+	if provider.Type == "Microsoft 365" {
+		microsoft365EmailProvider := email.NewMicrosoft365EmailProvider(provider.ClientId, provider.ClientSecret, provider.Host, provider.Port, sslMode, provider.EnableProxy, provider.CustomTokenUrl, provider.Scopes)
+		restrictTenantEmailProvider(provider, microsoft365EmailProvider)
+		sender, err := microsoft365EmailProvider.Dial(provider.ClientId2)
+		if err != nil {
+			return err
+		}
+		return sender.Close()
+	}
+
 	smtpEmailProvider := email.NewSmtpEmailProvider(provider.ClientId, provider.ClientSecret, provider.Host, provider.Port, provider.Type, sslMode, provider.EnableProxy, !disableTsl)
 	sender, err := smtpEmailProvider.Dialer.Dial()
 	if err != nil {
@@ -41,7 +68,7 @@ func TestSmtpServer(provider *Provider) error {
 }
 
 func SendEmail(provider *Provider, title string, content string, dest []string, sender string) error {
-	if provider.Type != "Resend" && provider.Type != "Custom HTTP Email" {
+	if provider.Type != "Resend" && provider.Type != "Custom HTTP Email" && provider.Type != "Microsoft Graph" {
 		if err := checkTenantProviderHost(provider, provider.Host); err != nil {
 			return err
 		}
@@ -49,11 +76,11 @@ func SendEmail(provider *Provider, title string, content string, dest []string, 
 
 	disableTsl := strings.Contains(provider.Name, "disable_tls") || strings.Contains(provider.Name, "disable-tls")
 	sslMode := getSslMode(provider)
-	emailProvider := email.GetEmailProvider(provider.Type, provider.ClientId, provider.ClientSecret, provider.Host, provider.Port, sslMode, provider.Endpoint, provider.Method, provider.HttpHeaders, provider.UserMapping, provider.IssuerUrl, provider.EnableProxy, !disableTsl)
+	emailProvider := email.GetEmailProvider(provider.Type, provider.ClientId, provider.ClientSecret, provider.Host, provider.Port, sslMode, provider.Endpoint, provider.Method, provider.HttpHeaders, provider.UserMapping, provider.IssuerUrl, provider.EnableProxy, provider.CustomTokenUrl, provider.Scopes, !disableTsl)
 	restrictTenantEmailProvider(provider, emailProvider)
 
 	fromAddress := provider.ClientId2
-	if fromAddress == "" {
+	if fromAddress == "" && provider.Type != "Microsoft 365" && provider.Type != "Microsoft Graph" && provider.Type != "Gmail" {
 		fromAddress = provider.ClientId
 	}
 

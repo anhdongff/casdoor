@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/beego/beego/v2/core/utils/pagination"
+	"github.com/casdoor/casdoor/ee"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/util"
 )
@@ -32,6 +33,11 @@ import (
 // @Success 200 {array} object.Application The Response object
 // @router /get-applications [get]
 func (c *ApiController) GetApplications() {
+	if scope := c.getDelegatedScope(); scope != nil {
+		c.getDelegatedApplications(scope)
+		return
+	}
+
 	userId := c.GetSessionUsername()
 	owner := c.Ctx.Input.Query("owner")
 	limit := c.Ctx.Input.Query("pageSize")
@@ -124,6 +130,11 @@ func (c *ApiController) GetApplication() {
 	clientIp := util.GetClientIpFromRequest(c.Ctx.Request)
 	object.CheckEntryIp(clientIp, nil, application, nil, c.GetAcceptLanguage())
 
+	if scope := c.getDelegatedScope(); scope.Can(ee.DelegatedActionApplications) && scope.HasApplication(application) {
+		c.ResponseOk(application)
+		return
+	}
+
 	c.ResponseOk(object.GetMaskedApplication(application, userId))
 }
 
@@ -156,6 +167,17 @@ func (c *ApiController) GetUserApplication() {
 	if application == nil {
 		c.ResponseError(fmt.Sprintf(c.T("general:The organization: %s should have one application at least"), user.Owner))
 		return
+	}
+
+	if application.Organization != user.Owner {
+		organization, err := object.GetOrganizationByUser(user)
+		if err != nil {
+			c.ResponseError(err.Error())
+			return
+		}
+		if organization != nil {
+			application.OrganizationObj = organization
+		}
 	}
 
 	c.ResponseOk(object.GetMaskedApplication(application, userId))
@@ -254,6 +276,23 @@ func (c *ApiController) UpdateApplication() {
 		return
 	}
 
+	if err = object.CheckApplicationCryptoPolicy(&application, c.GetAcceptLanguage()); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = ee.ValidateFormFill(application.FormFill, c.GetAcceptLanguage()); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if scope := c.getDelegatedScope(); scope != nil {
+		if err = c.checkDelegatedApplicationUpdate(scope, id, &application); err != nil {
+			c.ResponseError(err.Error())
+			return
+		}
+	}
+
 	columns := []string{}
 	if columnsStr != "" {
 		for _, col := range strings.Split(columnsStr, ",") {
@@ -261,7 +300,7 @@ func (c *ApiController) UpdateApplication() {
 		}
 	}
 
-	c.Data["json"] = wrapActionResponse(object.UpdateApplication(id, &application, c.IsGlobalAdmin(), c.GetAcceptLanguage(), columns))
+	c.Data["json"] = WrapActionResponse(object.UpdateApplication(id, &application, c.IsGlobalAdmin(), c.GetAcceptLanguage(), columns))
 	c.ServeJSON()
 }
 
@@ -305,6 +344,16 @@ func (c *ApiController) AddApplication() {
 		return
 	}
 
+	if err = object.CheckApplicationCryptoPolicy(&application, c.GetAcceptLanguage()); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = ee.ValidateFormFill(application.FormFill, c.GetAcceptLanguage()); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
 	if len(application.GrantTypes) == 0 {
 		application.GrantTypes = []string{"authorization_code"}
 	}
@@ -333,7 +382,7 @@ func (c *ApiController) AddApplication() {
 		}
 	}
 
-	c.Data["json"] = wrapActionResponse(object.AddApplication(&application, c.GetAcceptLanguage()))
+	c.Data["json"] = WrapActionResponse(object.AddApplication(&application, c.GetAcceptLanguage()))
 	c.ServeJSON()
 }
 
@@ -352,6 +401,6 @@ func (c *ApiController) DeleteApplication() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.DeleteApplication(&application))
+	c.Data["json"] = WrapActionResponse(object.DeleteApplication(&application))
 	c.ServeJSON()
 }

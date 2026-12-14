@@ -1,4 +1,4 @@
-
+import * as React from "react";
 import i18next from "i18next";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
@@ -6,10 +6,14 @@ import {Switch} from "@/components/ui/switch";
 import {CodeEditor} from "@/components/common/CodeEditor";
 import {SelectField} from "@/components/common/SelectField";
 import {TagsInput} from "@/components/common/TagsInput";
+import {MultiSelect} from "@/components/common/MultiSelect";
+import * as GroupBackend from "@/backend/GroupBackend";
 import {ThemeEditor} from "@/components/common/ThemeEditor";
 import {EditableTable} from "@/components/crud/EditableTable";
 import {ApplicationPromptPreview, ApplicationSignupSigninPreview} from "@/components/application/ApplicationPreview";
+import {AGREEMENT_UNCHECKED_RULE} from "@/components/auth/AgreementModal";
 import {FormRow} from "@/components/crud/FormRow";
+import {SkipMfaColumnTitle} from "@/components/application/SkipMfaColumnTitle";
 import {useAccount} from "@/hooks/use-account";
 import type {ApplicationTabProps} from "@/components/application/types";
 import {enumSelectOptions, type EnumMap} from "@/lib/enum-labels";
@@ -53,6 +57,9 @@ function getDefaultSigninMethodRule(name: string): string {
   return rules.length > 0 ? rules[0] : "None";
 }
 
+// the methods that prove only a mailbox or a phone, a password sign-in always takes the MFA challenge
+const MFA_SKIPPABLE_SIGNIN_METHODS = ["Verification code", "Magic link"];
+
 const SIGNIN_METHOD_NAMES: {name: string; labelKey: string}[] = [
   {name: "Password", labelKey: "general:Password"},
   {name: "Verification code", labelKey: "login:Verification code"},
@@ -62,6 +69,7 @@ const SIGNIN_METHOD_NAMES: {name: string; labelKey: string}[] = [
   {name: "Face ID", labelKey: "login:Face ID"},
   {name: "Device login", labelKey: "login:Device login"},
   {name: "WeChat", labelKey: "login:WeChat"},
+  {name: "Certificate", labelKey: "login:UKey or certificate"},
 ];
 
 const SIGNUP_ITEM_TYPES: EnumMap = {
@@ -91,11 +99,6 @@ const SIGNUP_ITEM_RULES: Record<string, EnumMap> = {
   "Phone": {
     "Normal": {i18nKey: "application:Normal"},
     "No verification": {i18nKey: "application:No verification"},
-  },
-  "Agreement": {
-    "None": {i18nKey: "application:Only signup"},
-    "Signin": {i18nKey: "application:Signin"},
-    "Signin (Default True)": {i18nKey: "application:Signin (Default True)"},
   },
   "Providers": {
     "big": {i18nKey: "application:Big icon"},
@@ -172,6 +175,20 @@ function getUnusedItemOptions(names: {name: string; labelKey: string}[], rows: a
     .map((item) => ({id: item.name, name: i18next.t(item.labelKey)}));
 }
 
+/** The "Agreement" rule of either page: whether its checkbox starts checked. */
+function renderAgreementRuleSelect(row: any, patch: (fields: any) => void) {
+  return (
+    <SelectField
+      value={row.rule === AGREEMENT_UNCHECKED_RULE ? row.rule : "None"}
+      onChange={(v) => patch({rule: v})}
+      options={[
+        {id: "None", name: `${i18next.t("signup:Agreement")} - ${i18next.t("general:True")}`},
+        {id: AGREEMENT_UNCHECKED_RULE, name: `${i18next.t("signup:Agreement")} - ${i18next.t("general:False")}`},
+      ]}
+    />
+  );
+}
+
 /** Only a few signin items take a rule, and each has its own option set. */
 function getSigninItemRuleOptions(name: string) {
   switch (name) {
@@ -201,6 +218,30 @@ function getSigninItemRuleOptions(name: string) {
 }
 
 /** The "UI Customization" tab: the blocks the sign-in and sign-up pages are built from. */
+/** the groups that may sign in with a verification code or a magic link, none means everyone */
+function CodeSigninGroupsSelect({application, updateField}: ApplicationTabProps) {
+  const [groups, setGroups] = React.useState<any[]>([]);
+  React.useEffect(() => {
+    if (!application.organization) {
+      return;
+    }
+    GroupBackend.getGroups(application.organization).then((res: any) => {
+      if (res.status === "ok") {
+        setGroups(res.data ?? []);
+      }
+    });
+  }, [application.organization]);
+
+  return (
+    <MultiSelect
+      value={application.codeSigninGroups ?? []}
+      onChange={(v) => updateField("codeSigninGroups", v)}
+      options={groups.map((group) => ({value: `${group.owner}/${group.name}`, label: group.displayName || group.name}))}
+      placeholder={i18next.t("general:All")}
+    />
+  );
+}
+
 export function ApplicationUiCustomizationTab({application, updateField}: ApplicationTabProps) {
   const {account} = useAccount();
 
@@ -263,9 +304,23 @@ export function ApplicationUiCustomizationTab({application, updateField}: Applic
                   />
                 ) : null,
             },
+            {
+              key: "skipMfa",
+              title: <SkipMfaColumnTitle />,
+              width: 110,
+              render: (row: any, _i, patch) =>
+                MFA_SKIPPABLE_SIGNIN_METHODS.includes(row.name) ? (
+                  <Switch checked={!!row.skipMfa} onCheckedChange={(v) => patch({skipMfa: v})} />
+                ) : null,
+            },
           ]}
         />
       </FormRow>
+      {(application.signinMethods ?? []).some((item: any) => ["Verification code", "Magic link"].includes(item.name)) ? (
+        <FormRow labelKey="application:Code signin groups">
+          <CodeSigninGroupsSelect application={application} updateField={updateField} />
+        </FormRow>
+      ) : null}
       <FormRow labelKey="provider:Signup HTML" block>
         <CodeEditor
           language="html"
@@ -370,6 +425,9 @@ export function ApplicationUiCustomizationTab({application, updateField}: Applic
               title: i18next.t("application:Rule"),
               width: 170,
               render: (row: any, _i, patch) => {
+                if (row.name === "Agreement") {
+                  return renderAgreementRuleSelect(row, patch);
+                }
                 const options = getSigninItemRuleOptions(row.name);
                 if (options.length === 0) {
                   return null;
@@ -460,6 +518,9 @@ export function ApplicationUiCustomizationTab({application, updateField}: Applic
               title: i18next.t("application:Rule"),
               width: 160,
               render: (row: any, _i, patch) => {
+                if (row.name === "Agreement") {
+                  return renderAgreementRuleSelect(row, patch);
+                }
                 const map = SIGNUP_ITEM_RULES[row.name];
                 if (!map) {
                   return null;
@@ -537,6 +598,15 @@ export function ApplicationUiCustomizationTab({application, updateField}: Applic
           value={application.formBackgroundUrlMobile ?? ""}
           onChange={(e) => updateField("formBackgroundUrlMobile", e.target.value)}
         />
+      </FormRow>
+      <FormRow block labelKey="application:Background URL Dark">
+        <Input
+          value={application.formBackgroundUrlDark ?? ""}
+          onChange={(e) => updateField("formBackgroundUrlDark", e.target.value)}
+        />
+      </FormRow>
+      <FormRow block labelKey="application:More background URLs">
+        <TagsInput value={application.formBackgroundUrls ?? []} onChange={(v) => updateField("formBackgroundUrls", v)} />
       </FormRow>
       <FormRow labelKey="application:Custom CSS" block>
         <CodeEditor

@@ -18,6 +18,12 @@ export function ApplicationAuthenticationTab({application, updateField}: Applica
           onChange={(e) => updateField("cookieExpireInHours", Setting.myParseInt(e.target.value))}
         />
       </FormRow>
+      <FormRow labelKey="application:Sliding session">
+        <Switch
+          checked={!!application.enableSlidingSession}
+          onCheckedChange={(v) => updateField("enableSlidingSession", v)}
+        />
+      </FormRow>
       <FormRow labelKey="ldap:Default group">
         <Input value={application.defaultGroup ?? ""} onChange={(e) => updateField("defaultGroup", e.target.value)} />
       </FormRow>
@@ -25,12 +31,20 @@ export function ApplicationAuthenticationTab({application, updateField}: Applica
         <Switch checked={!!application.enableSignUp} onCheckedChange={(v) => updateField("enableSignUp", v)} />
       </FormRow>
       {application.enableSignUp ? (
-        <FormRow labelKey="application:Disable self signup">
-          <Switch
-            checked={!!application.disableSelfSignup}
-            onCheckedChange={(v) => updateField("disableSelfSignup", v)}
-          />
-        </FormRow>
+        <>
+          <FormRow labelKey="application:Disable self signup">
+            <Switch
+              checked={!!application.disableSelfSignup}
+              onCheckedChange={(v) => updateField("disableSelfSignup", v)}
+            />
+          </FormRow>
+          <FormRow labelKey="application:Signup approval">
+            <Switch
+              checked={!!application.signupApproval}
+              onCheckedChange={(v) => updateField("signupApproval", v)}
+            />
+          </FormRow>
+        </>
       ) : null}
       <FormRow labelKey="application:Disable signin">
         <Switch checked={!!application.disableSignin} onCheckedChange={(v) => updateField("disableSignin", v)} />

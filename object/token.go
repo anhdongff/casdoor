@@ -17,6 +17,7 @@ package object
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 
 	"github.com/casdoor/casdoor/util"
@@ -51,6 +52,35 @@ type Token struct {
 	Resource         string `xorm:"varchar(255)" json:"resource"`           // RFC 8707 Resource Indicator
 	DPoPJkt          string `xorm:"varchar(255) 'dpop_jkt'" json:"dPoPJkt"` // RFC 9449 DPoP JWK thumbprint binding
 	SessionId        string `xorm:"varchar(100) index" json:"sessionId"`    // the Beego session id that minted the token
+	// the RFC 8693 "act" claim of the token as JSON, set when an agent acts for the user
+	Actor string `xorm:"varchar(1000)" json:"actor"`
+	// the RFC 9396 authorization details that the user approved, as JSON
+	AuthorizationDetails string `xorm:"mediumtext" json:"authorizationDetails"`
+	// a task token is accepted at most MaxUses times: at introspection, by Casdoor's APIs and as a subject_token, 0 for no limit
+	MaxUses  int `json:"maxUses"`
+	UseCount int `json:"useCount"`
+}
+
+func (token *Token) GetActor() *ActClaim {
+	if token == nil || token.Actor == "" {
+		return nil
+	}
+	actor := &ActClaim{}
+	if err := json.Unmarshal([]byte(token.Actor), actor); err != nil || actor.Sub == "" {
+		return nil
+	}
+	return actor
+}
+
+func GetActorJson(actor *ActClaim) string {
+	if actor == nil {
+		return ""
+	}
+	data, err := json.Marshal(actor)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 func GetTokenCount(owner, organization, field, value string) (int64, error) {
@@ -120,6 +150,23 @@ func GetTokenByAccessToken(accessToken string) (*Token, error) {
 // a forbidden, soft-deleted or removed user is treated as inactive. The tokens of the
 // "client_credentials" grant are not bound to an end user, so they are always active.
 // Refs: https://datatracker.ietf.org/doc/html/rfc7662
+// IsActorActive tells whether the agents acting with the token are still enabled, not expired and still managed
+func (token *Token) IsActorActive() (bool, error) {
+	for actor := token.GetActor(); actor != nil; actor = actor.Act {
+		if actor.Agent == "" {
+			continue
+		}
+		agent, err := GetAgent(actor.Agent)
+		if err != nil {
+			return false, err
+		}
+		if agent == nil || agent.GetInactiveReason() != "" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (token *Token) IsUserActive() (bool, error) {
 	if token.GrantType == "client_credentials" || token.User == "" {
 		return true, nil
@@ -330,6 +377,16 @@ func ExpireTokenByUserAndApplication(owner string, username string, application 
 	}
 
 	return affected != 0, nil
+}
+
+func ExpireTokensByApplication(owner string, application string) error {
+	_, err := ormer.Engine.Where("owner = ? and application = ? and expires_in > 0", owner, application).Cols("expires_in").Update(&Token{ExpiresIn: 0})
+	return err
+}
+
+func updateTokenDPoPBinding(token *Token) error {
+	_, err := ormer.Engine.ID(core.PK{token.Owner, token.Name}).Cols("access_token", "access_token_hash", "id_token", "id_token_hash", "token_type", "dpop_jkt").Update(token)
+	return err
 }
 
 // updateTokenDPoP updates the token_type and dpop_jkt columns for DPoP binding (RFC 9449).

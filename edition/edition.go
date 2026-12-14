@@ -35,7 +35,7 @@ const (
 	Enterprise = "Enterprise"
 )
 
-const PricingUrl = "https://casdoor.cn/pricing"
+const PricingUrl = "https://www.casdoor.com/pricing/self-hosted"
 
 // The features that need a license, as passed to Require. The API translates them by these names
 const (
@@ -51,7 +51,6 @@ const (
 	FeaturePushMfa          = "Push notification MFA"
 	FeaturePaidIntegrations = "Paid integrations"
 	FeatureTracing          = "OpenTelemetry tracing"
-	FeatureRbac             = "Role-based access control (RBAC)"
 	FeatureAbac             = "Attribute-based access control (ABAC)"
 	FeatureGuomi            = "Chinese SM cryptographic algorithms"
 	FeatureSiemFormats      = "CEF and LEEF audit log formats"
@@ -65,14 +64,47 @@ const (
 	FeatureSecurityOverview = "Security dashboard and reports"
 	FeatureOtpTokenImport   = "Hardware OTP token import"
 	FeaturePluginIdp        = "Identity provider plugins"
-	FeaturePluginIdv        = "ID verification plugins"
+	FeatureFormFill         = "Form autofill"
+	FeatureHsm              = "Hardware security module"
+	FeatureCertLogin        = "Certificate and UKey login"
+	FeaturePam              = "Privileged account management"
+	FeatureAccessReview     = "Access reviews"
+	FeatureDelegatedAdmin   = "Delegated administration"
+	FeatureMcpApproval      = "MCP tool call approval"
+	FeatureMcpManagement    = "MCP management tools"
+	FeatureMcpRollback      = "Rollback of agent changes"
+	FeatureScimProvisioning = "SCIM provisioning"
+	FeatureDbProvisioning   = "Provisioning to legacy databases"
+	FeatureTrustedOrg       = "Trusted organizations"
+	FeatureAdaptiveRisk     = "Adaptive risk policy"
+	FeatureCloudSignin      = "Casdoor Cloud console sign-in"
+	FeaturePqcMigration     = "Post-quantum key migration"
+	FeatureCryptoPolicy     = "CNSA 2.0 crypto policy"
 )
 
+const (
+	KindOnPremise = "OnPremise"
+	KindSaaS      = "SaaS"
+)
+
+// the console of Casdoor Cloud, which runs the hosted instances
+const cloudConsoleUrl = "https://admin.casdoor.com"
+
+func getKind() string {
+	license, _, _ := getState()
+	if license == nil {
+		return ""
+	}
+	return license.Kind
+}
+
 // The features that a license can also grant on their own, without the edition they belong to, by these keys in its
-// "features", e.g. a community edition license with "features": ["rbac", "abac"]
+// "features", e.g. a community edition license with "features": ["abac"], or a commercial edition license
+// with "features": ["form-fill"]
 var featureKeys = map[string]string{
-	FeatureRbac: "rbac",
-	FeatureAbac: "abac",
+	FeatureAbac:        "abac",
+	FeatureFormFill:    "form-fill",
+	FeatureCloudSignin: "cloud-signin",
 }
 
 var ranks = map[string]int{
@@ -94,11 +126,14 @@ type License struct {
 	InstanceId string `json:"instanceId,omitempty"`
 	// the license server that issued the license, where this instance reports to
 	Server string `json:"server,omitempty"`
+	// how the license was sold: "SaaS", "OnPremise", "Internal" or "Demo"
+	Kind string `json:"kind,omitempty"`
 }
 
 type LicenseInfo struct {
 	Edition    string   `json:"edition"`
 	Features   []string `json:"features,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
 	Id         string   `json:"id,omitempty"`
 	Licensee   string   `json:"licensee,omitempty"`
 	IssuedTime string   `json:"issuedTime,omitempty"`
@@ -107,6 +142,8 @@ type LicenseInfo struct {
 	// for a global admin: this instance's ID and the code to send for an offline activation
 	InstanceId     string `json:"instanceId,omitempty"`
 	ActivationCode string `json:"activationCode,omitempty"`
+	// for a global admin: the upgrade the license server asks for
+	UpgradeOrder *UpgradeOrder `json:"upgradeOrder,omitempty"`
 }
 
 var (
@@ -117,10 +154,15 @@ var (
 	currentText string
 	// set when the license server says the license was revoked or is bound to another instance
 	rejectedErr error
+	// the license last taken from the database, see SetStoredLicense
+	storedText     string
+	reportLoopOnce sync.Once
 )
 
 func init() {
 	conf.SetEditionGetter(Get)
+	conf.SetHideUpgradesGetter(HidesUpgrades)
+	conf.SetUpgradeUrlGetter(UpgradeUrl)
 }
 
 func mustDecodeBase64(s string) []byte {
@@ -167,6 +209,33 @@ func ParseLicense(text string) (*License, error) {
 	return license, nil
 }
 
+// VerifySigned checks a text of the form "<base64url payload>.<base64url Ed25519 signature of the payload part>"
+// signed by the license key and returns the payload
+func VerifySigned(text string) ([]byte, error) {
+	parts := strings.Split(strings.TrimSpace(text), ".")
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("the signed text is malformed")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, fmt.Errorf("the signed text is malformed")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !ed25519.Verify(publicKey, []byte(parts[0]), signature) {
+		return nil, fmt.Errorf("the signature is invalid")
+	}
+	return payload, nil
+}
+
+// GetLicenseIdentity returns the ID and the kind of the license in effect, empty without one
+func GetLicenseIdentity() (string, string) {
+	license, _, _ := getState()
+	if license == nil {
+		return "", ""
+	}
+	return license.Id, license.Kind
+}
+
 // readConfiguredLicense takes the "license" config item (or environment variable), which is either the license
 // itself or the path of a file holding it
 func readConfiguredLicense() string {
@@ -199,9 +268,52 @@ func load() {
 			logs.Warn("license: %s, running as the %s edition", currentErr.Error(), Community)
 		} else {
 			logs.Info("license: %s edition licensed to %s, expires at %s", current.Edition, current.Licensee, current.ExpireTime)
-			go reportLoop()
+			startReportLoop()
 		}
 	})
+}
+
+func startReportLoop() {
+	reportLoopOnce.Do(func() {
+		go reportLoop()
+	})
+}
+
+// SetStoredLicense takes the license kept in the database, which a hosting provider writes for a hosted instance.
+// It is called with the setting at startup and every minute, and applies only when the "license" config item is
+// empty; a changed text replaces the license in effect without a restart, an empty one removes it.
+func SetStoredLicense(text string) {
+	if readConfiguredLicense() != "" {
+		return
+	}
+	load()
+
+	text = strings.TrimSpace(text)
+	stateMu.Lock()
+	if text == storedText {
+		stateMu.Unlock()
+		return
+	}
+	storedText = text
+	rejectedErr = nil
+	if text == "" {
+		current, currentErr, currentText = nil, nil, ""
+		stateMu.Unlock()
+		logs.Info("license: the stored license was removed, running as the %s edition", Community)
+		return
+	}
+
+	license, err := ParseLicense(text)
+	if err != nil {
+		current, currentErr, currentText = nil, err, ""
+		stateMu.Unlock()
+		logs.Warn("license: %s, running as the %s edition", err.Error(), Community)
+		return
+	}
+	current, currentErr, currentText = license, nil, text
+	stateMu.Unlock()
+	logs.Info("license: %s edition licensed to %s, expires at %s", license.Edition, license.Licensee, license.ExpireTime)
+	startReportLoop()
 }
 
 // getState returns the license in effect, or nil with the reason it is not
@@ -212,8 +324,9 @@ func getState() (*License, string, error) {
 	if current == nil {
 		return nil, "", currentErr
 	}
+	// a license is for its term: once it expires the paid features stop, whatever the version
 	if current.isExpired() {
-		return nil, "", fmt.Errorf("the license has expired")
+		return nil, "", fmt.Errorf("the license expired at %s, renew it to turn the paid features on again", current.ExpireTime)
 	}
 	if rejectedErr != nil {
 		return nil, "", rejectedErr
@@ -280,6 +393,28 @@ func FindRequired(message string) (*RequiredError, int, int) {
 	return required, match[0], match[1]
 }
 
+// HidesUpgrades tells whether the console should leave out the offers of higher editions: an on-premise deployment
+// bought its edition by contract and does not upgrade from the console, while a hosted instance can
+func HidesUpgrades() bool {
+	license, _, _ := getState()
+	return license != nil && license.Kind == KindOnPremise
+}
+
+// UpgradeUrl tells where the upgrade offers of a hosted instance lead: the page of the Casdoor Cloud console that
+// finds the instance by the host the console runs at and changes its plan, instead of the prices of the self-hosted
+// editions. It is empty elsewhere.
+func UpgradeUrl() string {
+	license, _, _ := getState()
+	if license == nil || license.Kind != KindSaaS {
+		return ""
+	}
+	server := strings.TrimRight(license.Server, "/")
+	if server == "" {
+		server = cloudConsoleUrl
+	}
+	return server + "/upgrade"
+}
+
 // GetFeatures returns the features that the license grants on their own
 func GetFeatures() []string {
 	license, _, _ := getState()
@@ -316,7 +451,7 @@ func Require(edition string, feature string) error {
 
 func GetLicenseInfo() *LicenseInfo {
 	_, _, err := getState()
-	info := &LicenseInfo{Edition: Get(), Features: GetFeatures(), InstanceId: getInstanceId(), ActivationCode: GetActivationCode()}
+	info := &LicenseInfo{Edition: Get(), Features: GetFeatures(), Kind: getKind(), InstanceId: getInstanceId(), ActivationCode: GetActivationCode(), UpgradeOrder: GetUpgradeOrder()}
 	if err != nil {
 		info.Error = err.Error()
 	}

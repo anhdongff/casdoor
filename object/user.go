@@ -49,6 +49,9 @@ const UserEnforcerId = "built-in/user-enforcer-built-in"
 
 const RequiredUpdatePassword = "RequiredUpdatePassword"
 
+// RequiredContact asks the user to verify the phone or email that the provider of the sign-in requires
+const RequiredContact = "RequiredContact"
+
 var userEnforcer *UserGroupEnforcer
 
 func InitUserManager() {
@@ -84,6 +87,9 @@ type User struct {
 	SecondaryEmail         string     `xorm:"varchar(100) index" json:"secondaryEmail"`
 	SecondaryEmailVerified bool       `json:"secondaryEmailVerified"`
 	Phone                  string     `xorm:"varchar(100) index" json:"phone"`
+	PhoneVerified          bool       `json:"phoneVerified"`
+	LegacyEmail            string     `xorm:"varchar(100)" json:"-"`
+	LegacyPhone            string     `xorm:"varchar(100)" json:"-"`
 	CountryCode            string     `xorm:"varchar(6)" json:"countryCode"`
 	Region                 string     `xorm:"varchar(100)" json:"region"`
 	Location               string     `xorm:"varchar(100)" json:"location"`
@@ -114,6 +120,7 @@ type User struct {
 	IsAdmin                bool       `json:"isAdmin"`
 	IsForbidden            bool       `json:"isForbidden"`
 	IsDeleted              bool       `json:"isDeleted"`
+	PendingApproval        bool       `json:"pendingApproval"`
 	SignupApplication      string     `xorm:"varchar(100)" json:"signupApplication"`
 	Hash                   string     `xorm:"varchar(100)" json:"hash"`
 	PreHash                string     `xorm:"varchar(100)" json:"preHash"`
@@ -350,8 +357,31 @@ func GetUserFieldStringValue(user *User, fieldName string) (bool, string, error)
 	return true, string(marshalValue), nil
 }
 
-func GetGlobalUserCount(field, value string) (int64, error) {
+// GetUserStatusCond matches the users who can sign in for "enabled", the forbidden or deleted ones for "disabled"
+func GetUserStatusCond(status string, alias string) builder.Cond {
+	if alias != "" {
+		alias += "."
+	}
+	isForbidden := alias + "is_forbidden"
+	isDeleted := alias + "is_deleted"
+	switch status {
+	case "enabled":
+		return builder.And(
+			builder.Or(builder.Eq{isForbidden: false}, builder.IsNull{isForbidden}),
+			builder.Or(builder.Eq{isDeleted: false}, builder.IsNull{isDeleted}),
+		)
+	case "disabled":
+		return builder.Or(builder.Eq{isForbidden: true}, builder.Eq{isDeleted: true})
+	default:
+		return nil
+	}
+}
+
+func GetGlobalUserCount(field, value string, status string) (int64, error) {
 	session := GetSession("", -1, -1, field, value, "", "")
+	if cond := GetUserStatusCond(status, ""); cond != nil {
+		session = session.And(cond)
+	}
 	return session.Count(&User{})
 }
 
@@ -379,9 +409,12 @@ func GetGlobalUsersWithFilter(cond builder.Cond) ([]*User, error) {
 	return users, nil
 }
 
-func GetPaginationGlobalUsers(offset, limit int, field, value, sortField, sortOrder string) ([]*User, error) {
+func GetPaginationGlobalUsers(offset, limit int, field, value, sortField, sortOrder string, status string) ([]*User, error) {
 	users := []*User{}
 	session := GetSessionForUser("", offset, limit, field, value, sortField, sortOrder)
+	if cond := GetUserStatusCond(status, getSessionForUserAlias(offset)); cond != nil {
+		session = session.And(cond)
+	}
 	err := session.Find(&users)
 	if err != nil {
 		return nil, err
@@ -390,13 +423,15 @@ func GetPaginationGlobalUsers(offset, limit int, field, value, sortField, sortOr
 	return users, nil
 }
 
-func GetUserCount(owner, field, value string, groupName string) (int64, error) {
-	session := GetSession(owner, -1, -1, field, value, "", "")
-
+func GetUserCount(owner, field, value string, groupName string, status string) (int64, error) {
 	if groupName != "" {
-		return GetGroupUserCount(util.GetId(owner, groupName), field, value)
+		return GetGroupUserCount(util.GetId(owner, groupName), field, value, status)
 	}
 
+	session := GetSession(owner, -1, -1, field, value, "", "")
+	if cond := GetUserStatusCond(status, ""); cond != nil {
+		session = session.And(cond)
+	}
 	return session.Count(&User{})
 }
 
@@ -460,14 +495,17 @@ func GetSortedUsers(owner string, sorter string, limit int) ([]*User, error) {
 	return users, nil
 }
 
-func GetPaginationUsers(owner string, offset, limit int, field, value, sortField, sortOrder string, groupName string) ([]*User, error) {
+func GetPaginationUsers(owner string, offset, limit int, field, value, sortField, sortOrder string, groupName string, status string) ([]*User, error) {
 	users := []*User{}
 
 	if groupName != "" {
-		return GetPaginationGroupUsers(util.GetId(owner, groupName), offset, limit, field, value, sortField, sortOrder)
+		return GetPaginationGroupUsers(util.GetId(owner, groupName), offset, limit, field, value, sortField, sortOrder, status)
 	}
 
 	session := GetSessionForUser(owner, offset, limit, field, value, sortField, sortOrder)
+	if cond := GetUserStatusCond(status, getSessionForUserAlias(offset)); cond != nil {
+		session = session.And(cond)
+	}
 	err := session.Find(&users)
 	if err != nil {
 		return nil, err
@@ -794,8 +832,7 @@ func GetMaskedUser(user *User, isAdminOrSelf bool, errs ...error) (*User, error)
 		// Mask per-provider OAuth tokens in Properties
 		if user.Properties != nil {
 			for key := range user.Properties {
-				// More specific pattern matching to avoid masking unrelated properties
-				if strings.HasPrefix(key, "oauth_") && (strings.HasSuffix(key, "_accessToken") || strings.HasSuffix(key, "_refreshToken")) {
+				if isOAuthTokenProperty(key) {
 					user.Properties[key] = "***"
 				}
 			}
@@ -804,15 +841,19 @@ func GetMaskedUser(user *User, isAdminOrSelf bool, errs ...error) (*User, error)
 		user.PasswordType = ""
 	}
 
-	if user.ManagedAccounts != nil {
-		for _, manageAccount := range user.ManagedAccounts {
-			manageAccount.Password = "***"
+	// the passwords of the managed accounts are only handed out by form autofill, not even to the admins
+	for i := range user.ManagedAccounts {
+		if user.ManagedAccounts[i].Password != "" {
+			user.ManagedAccounts[i].Password = "***"
 		}
 	}
 
-	if user.MfaAccounts != nil {
-		for _, mfaAccount := range user.MfaAccounts {
-			mfaAccount.SecretKey = "***"
+	// the authenticator app syncs the secrets of the user's own MFA accounts
+	if !isAdminOrSelf {
+		for i := range user.MfaAccounts {
+			if user.MfaAccounts[i].SecretKey != "" {
+				user.MfaAccounts[i].SecretKey = "***"
+			}
 		}
 	}
 
@@ -958,7 +999,7 @@ func GetDefaultUserUpdateColumns(isAdmin bool) []string {
 	columns := append([]string{}, userSelfColumns...)
 	if isAdmin {
 		columns = append(columns, "name", "id", "email", "secondary_email", "phone", "country_code", "type", "balance", "balance_credit", "balance_currency", "mfa_items", "register_type", "register_source",
-			"is_admin", "is_forbidden", "is_deleted", "uid_number", "email_verified", "is_verified", "ldap")
+			"is_admin", "is_forbidden", "is_deleted", "uid_number", "email_verified", "phone_verified", "is_verified", "ldap")
 		columns = append(columns, userProviderColumns...)
 	}
 	return columns
@@ -1013,6 +1054,8 @@ func UpdateUser(id string, user *User, columns []string, isAdmin bool) (bool, er
 		user.Password = oldUser.Password
 	}
 
+	keepMaskedAccountSecrets(user, oldUser)
+
 	if user.FaceIds == nil {
 		user.FaceIds = oldUser.FaceIds
 	}
@@ -1046,6 +1089,14 @@ func UpdateUser(id string, user *User, columns []string, isAdmin bool) (bool, er
 		columns = GetDefaultUserUpdateColumns(isAdmin)
 	}
 
+	// turning off "Is forbidden" approves a user who signed up through an application that needs approval
+	if oldUser.PendingApproval && util.InSlice(columns, "is_forbidden") {
+		user.PendingApproval = user.IsForbidden
+		columns = append(columns, "pending_approval")
+	} else {
+		user.PendingApproval = oldUser.PendingApproval
+	}
+
 	columns = append(columns, "updated_time")
 	user.UpdatedTime = util.GetCurrentTime()
 
@@ -1067,6 +1118,16 @@ func UpdateUser(id string, user *User, columns []string, isAdmin bool) (bool, er
 
 	if affected != 0 {
 		triggerUserForbiddenWebhook(oldUser, user, columns)
+		triggerUserDeletedWebhook(oldUser, user, columns)
+		if isProvisionedUserUpdate(columns) {
+			provisionUser(oldUser)
+		}
+		if len(columns) == 0 || util.InSlice(columns, "is_forbidden") || util.InSlice(columns, "is_deleted") {
+			onUserAccessChanged(oldUser, user)
+		}
+		if util.InSlice(columns, "last_change_password_time") {
+			onUserPasswordChanged(user)
+		}
 	}
 
 	if affected != 0 && isUserAccessRevoked(oldUser, user, columns) {
@@ -1149,6 +1210,8 @@ func UpdateUserForAllFields(id string, user *User) (bool, error) {
 
 	if affected != 0 {
 		triggerUserForbiddenWebhook(oldUser, user, nil)
+		triggerUserDeletedWebhook(oldUser, user, nil)
+		provisionUser(oldUser)
 	}
 
 	if affected != 0 && isUserAccessRevoked(oldUser, user, nil) {
@@ -1204,12 +1267,12 @@ func AddUser(user *User, lang string) (bool, error) {
 			return false, err
 		}
 		if applicationCount == 0 {
-			return false, fmt.Errorf(i18n.Translate(lang, "general:The organization: %s should have one application at least"), organization.Name)
+			return false, fmt.Errorf(i18n.Translate(lang, "general:The organization: %s has no application yet, users can only be added after an application is created in it"), organization.Name)
 		}
 	}
 
 	if organization.Name == "built-in" && !organization.HasPrivilegeConsent && user.Name != "admin" {
-		return false, errors.New(i18n.Translate(lang, "organization:adding a new user to the 'built-in' organization is currently disabled. Please note: all users in the 'built-in' organization are global administrators in Casdoor. Refer to the docs: https://casdoor.org/docs/basic/core-concepts#how-does-casdoor-manage-itself. If you still wish to create a user for the 'built-in' organization, go to the organization's settings page and enable the 'Has privilege consent' option."))
+		return false, errors.New(i18n.Translate(lang, "organization:adding a new user to the 'built-in' organization is currently disabled. Please note: all users in the 'built-in' organization are global administrators in Casdoor. Refer to the docs: https://casdoor.ai/docs/basic/core-concepts#how-does-casdoor-manage-itself. If you still wish to create a user for the 'built-in' organization, go to the organization's settings page and enable the 'Has privilege consent' option."))
 	}
 
 	if user.BalanceCurrency == "" {
@@ -1261,7 +1324,7 @@ func AddUser(user *User, lang string) (bool, error) {
 
 	rankingItem := GetAccountItemByName("Ranking", organization)
 	if rankingItem != nil {
-		count, err := GetUserCount(user.Owner, "", "", "")
+		count, err := GetUserCount(user.Owner, "", "", "", "")
 		if err != nil {
 			return false, err
 		}
@@ -1303,12 +1366,28 @@ func AddUser(user *User, lang string) (bool, error) {
 		return false, err
 	}
 
+	if affected != 0 {
+		provisionUser(user)
+	}
 	return affected != 0, nil
 }
 
 func AddUsers(users []*User) (bool, error) {
+	return addUsers(users, false)
+}
+
+func addUsers(users []*User, keepHash bool) (bool, error) {
 	if len(users) == 0 {
 		return false, fmt.Errorf("no users are provided")
+	}
+
+	var dbSyncerMap map[string]*Syncer
+	if !keepHash {
+		var err error
+		dbSyncerMap, err = getDbSyncerMap()
+		if err != nil {
+			return false, err
+		}
 	}
 
 	isUsernameLowered := conf.GetConfigBool("isUsernameLowered")
@@ -1326,13 +1405,16 @@ func AddUsers(users []*User) (bool, error) {
 			user.UpdatedTime = user.CreatedTime
 		}
 
-		err := user.UpdateUserHash()
-		if err != nil {
-			return false, err
+		if !keepHash {
+			user.Hash = ""
+			if syncer := dbSyncerMap[user.Owner]; syncer != nil {
+				user.Hash = syncer.calculateHash(user)
+			}
 		}
 
 		user.PreHash = user.Hash
 
+		var err error
 		user.PermanentAvatar, err = getPermanentAvatarUrl(user.Owner, user.Name, user.Avatar, true)
 		if err != nil {
 			return false, err
@@ -1362,6 +1444,10 @@ func AddUsers(users []*User) (bool, error) {
 }
 
 func AddUsersInBatch(users []*User) (bool, error) {
+	return addUsersInBatch(users, false)
+}
+
+func addUsersInBatch(users []*User, keepHash bool) (bool, error) {
 	if len(users) == 0 {
 		return false, fmt.Errorf("no users are provided")
 	}
@@ -1378,13 +1464,21 @@ func AddUsersInBatch(users []*User) (bool, error) {
 
 		tmp := users[start:end]
 		fmt.Printf("The syncer adds users: [%d - %d]\n", start, end)
-		if ok, err := AddUsers(tmp); err != nil {
+		if ok, err := addUsers(tmp, keepHash); err != nil {
 			return false, err
 		} else if ok {
 			affected = true
 		}
 	}
 
+	// too many users to queue one by one, the applications of their organizations are reconciled instead
+	owners := map[string]bool{}
+	for _, user := range users {
+		if !owners[user.Owner] {
+			owners[user.Owner] = true
+			requestOrganizationProvisioning(user.Owner)
+		}
+	}
 	return affected, nil
 }
 
@@ -1428,6 +1522,23 @@ func triggerUserForbiddenWebhook(oldUser *User, user *User, columns []string) {
 		TriggerWebhookForUser("forbid-user", user)
 	} else {
 		TriggerWebhookForUser("unforbid-user", user)
+	}
+}
+
+// triggerUserDeletedWebhook sends "soft-delete-user" or "restore-user" once a soft deletion or its
+// undoing is saved, "purge-user" is sent by DeleteUser() when the user is removed for good
+func triggerUserDeletedWebhook(oldUser *User, user *User, columns []string) {
+	if columns != nil && !util.InSlice(columns, "is_deleted") {
+		return
+	}
+	if oldUser.IsDeleted == user.IsDeleted {
+		return
+	}
+
+	if user.IsDeleted {
+		TriggerWebhookForUser("soft-delete-user", user)
+	} else {
+		TriggerWebhookForUser("restore-user", user)
 	}
 }
 
@@ -1488,6 +1599,29 @@ func DeleteUser(user *User) (bool, error) {
 		return false, err
 	}
 
+	err = DeleteVaultCredentialsByUser(user.Owner, user.Name)
+	if err != nil {
+		return false, err
+	}
+
+	oldUser, err := getUser(user.Owner, user.Name)
+	if err != nil {
+		return false, err
+	}
+
+	organization, err := GetOrganizationByUser(user)
+	if err != nil {
+		return false, err
+	}
+
+	// A soft-deleted user can be restored, so its groups, linked accounts and password history are
+	// kept until it is deleted for good; deleting a user that is already soft-deleted removes it
+	if organization != nil && organization.EnableSoftDeletion && oldUser != nil && !oldUser.IsDeleted {
+		user.IsDeleted = true
+		user.DeletedTime = util.GetCurrentTime()
+		return UpdateUser(user.GetId(), user, []string{"is_deleted", "deleted_time"}, false)
+	}
+
 	_, err = userEnforcer.DeleteGroupsForUser(user.GetId())
 	if err != nil {
 		return false, err
@@ -1503,31 +1637,29 @@ func DeleteUser(user *User) (bool, error) {
 		return false, err
 	}
 
-	organization, err := GetOrganizationByUser(user)
-	if err != nil {
-		return false, err
-	}
-	if organization != nil && organization.EnableSoftDeletion {
-		oldUser, err := getUser(user.Owner, user.Name)
-		if err != nil {
-			return false, err
+	affected, err := deleteUser(user)
+	if err == nil && affected {
+		provisionUser(user)
+		if oldUser != nil {
+			user = oldUser
 		}
-
-		// Deleting a user that is already soft-deleted removes it permanently
-		if oldUser != nil && !oldUser.IsDeleted {
-			user.IsDeleted = true
-			user.DeletedTime = util.GetCurrentTime()
-			return UpdateUser(user.GetId(), user, []string{"is_deleted", "deleted_time"}, false)
-		}
+		SendSsfEvent(user.Owner, SsfEventAccountPurged, user, "", nil)
+		TriggerWebhookForUser("purge-user", user)
 	}
-
-	return deleteUser(user)
+	return affected, err
 }
 
 func GetUserInfo(user *User, scope string, aud string, host string) (*Userinfo, error) {
 	// Build a TokenFields whitelist from the application config.
 	// If the application has no TokenFields configured (empty list), all fields are allowed.
 	application, err := GetApplicationByClientId(aud)
+	if err != nil {
+		return nil, err
+	}
+
+	// a shared application of a URL client_id answers with the issuer and fields of the user's organization,
+	// as the ID token of that user was issued with them
+	application, err = GetApplicationOfOrganization(application, user.Owner)
 	if err != nil {
 		return nil, err
 	}
@@ -1643,7 +1775,21 @@ func GetUserInfo(user *User, scope string, aud string, host string) (*Userinfo, 
 	return &resp, nil
 }
 
+// IsUserProviderField tells whether a provider type has its own user column, the type of a provider is free text
+// and must never name another column
+func IsUserProviderField(providerType string) bool {
+	for _, field := range userProviderFields {
+		if strings.EqualFold(field, providerType) {
+			return true
+		}
+	}
+	return false
+}
+
 func LinkUserAccount(user *User, field string, value string) (bool, error) {
+	if !IsUserProviderField(field) {
+		return false, fmt.Errorf("the provider type: %s can't be linked to a user", field)
+	}
 	return SetUserField(user, field, value)
 }
 

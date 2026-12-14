@@ -15,12 +15,11 @@
 package routers
 
 import (
-	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/beego/beego/v2/server/web/context"
-	"github.com/casdoor/casdoor/mcpself"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/util"
 )
@@ -35,13 +34,13 @@ func AutoSigninFilter(ctx *context.Context) {
 	if strings.HasPrefix(urlPath, "/api/oauth/register") {
 		return
 	}
-	if urlPath == "/api/mcp" {
-		var req mcpself.McpRequest
-		if err := json.Unmarshal(ctx.Input.RequestBody, &req); err == nil {
-			if req.Method == "initialize" || req.Method == "notifications/initialized" || req.Method == "ping" || req.Method == "tools/list" {
-				return
-			}
-		}
+	// a transmitter pushes security events with the Authorization header configured on the SSF receiver
+	if strings.HasPrefix(urlPath, "/api/ssf/receive/") {
+		return
+	}
+	// ApiFilter answers 405 to the other methods of the MCP server before any credential is checked
+	if object.IsBuiltinMcpPath(urlPath) && ctx.Request.Method != http.MethodPost {
+		return
 	}
 	//if getSessionUser(ctx) != "" {
 	//	return
@@ -62,7 +61,7 @@ func AutoSigninFilter(ctx *context.Context) {
 		if accessKey, accessSecret, ok := strings.Cut(accessToken, ":"); ok && strings.HasPrefix(urlPath, "/api/server/") {
 			userId, err := getUsernameByKeyPair(accessKey, accessSecret)
 			if err != nil {
-				denyMcpRequest(ctx, err.Error())
+				denyMcpRequest(ctx, err.Error(), true)
 				return
 			}
 			if userId != "" {
@@ -90,6 +89,10 @@ func AutoSigninFilter(ctx *context.Context) {
 			responseInvalidToken(ctx, token, "invalid_token", "The access token is for another resource")
 			return
 		}
+		if object.IsBuiltinMcpPath(urlPath) && token.Resource != "" && !object.IsBuiltinMcpResource(ctx.Request.Host, token.Resource) {
+			responseInvalidToken(ctx, token, "invalid_token", "The access token is for another resource")
+			return
+		}
 
 		isExpired, expireTime := util.IsTokenExpired(token.CreatedTime, token.ExpiresIn)
 		if isExpired {
@@ -105,6 +108,15 @@ func AutoSigninFilter(ctx *context.Context) {
 		}
 		if !isUserActive {
 			responseInvalidToken(ctx, token, "invalid_token", "The user is forbidden to sign in, please contact the administrator")
+			return
+		}
+		isActorActive, err := token.IsActorActive()
+		if err != nil {
+			responseError(ctx, err.Error())
+			return
+		}
+		if !isActorActive {
+			responseInvalidToken(ctx, token, "invalid_token", "The agent acting with the access token is disabled or expired")
 			return
 		}
 
@@ -125,6 +137,16 @@ func AutoSigninFilter(ctx *context.Context) {
 				responseInvalidToken(ctx, token, "invalid_token", "DPoP proof key binding mismatch")
 				return
 			}
+		}
+
+		hasUse, err := token.ConsumeUse()
+		if err != nil {
+			responseError(ctx, err.Error())
+			return
+		}
+		if !hasUse {
+			responseInvalidToken(ctx, token, "invalid_token", "The access token has been used up")
+			return
 		}
 
 		application, err := object.GetApplicationByUserId(fmt.Sprintf("app/%s", token.Application))

@@ -15,6 +15,7 @@
 package object
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -24,16 +25,20 @@ import (
 
 type ClaimsStandard struct {
 	*UserStandard
-	EmailVerified       bool         `json:"email_verified,omitempty"`
-	PhoneNumber         string       `json:"phone_number,omitempty"`
-	PhoneNumberVerified bool         `json:"phone_number_verified,omitempty"`
-	Gender              string       `json:"gender,omitempty"`
-	TokenType           string       `json:"tokenType,omitempty"`
-	Nonce               string       `json:"nonce,omitempty"`
-	Scope               string       `json:"scope,omitempty"`
-	Address             *OIDCAddress `json:"address,omitempty"`
-	Azp                 string       `json:"azp,omitempty"`
-	Provider            string       `json:"provider,omitempty"`
+	EmailVerified       bool              `json:"email_verified,omitempty"`
+	PhoneNumber         string            `json:"phone_number,omitempty"`
+	PhoneNumberVerified bool              `json:"phone_number_verified,omitempty"`
+	Gender              string            `json:"gender,omitempty"`
+	TokenType           string            `json:"tokenType,omitempty"`
+	Nonce               string            `json:"nonce,omitempty"`
+	Scope               string            `json:"scope,omitempty"`
+	Address             *OIDCAddress      `json:"address,omitempty"`
+	Azp                 string            `json:"azp,omitempty"`
+	Provider            string            `json:"provider,omitempty"`
+	Act                 *ActClaim         `json:"act,omitempty"`
+	Cnf                 *DPoPConfirmation `json:"cnf,omitempty"`
+
+	AuthorizationDetails json.RawMessage `json:"authorization_details,omitempty"`
 
 	OidcIdTokenClaims
 	jwt.RegisteredClaims
@@ -68,7 +73,11 @@ func getStandardClaims(claims Claims) ClaimsStandard {
 		RegisteredClaims:  claims.RegisteredClaims,
 		Azp:               claims.Azp,
 		Provider:          claims.Provider,
+		Act:               claims.Act,
+		Cnf:               claims.Cnf,
 		OidcIdTokenClaims: claims.OidcIdTokenClaims,
+
+		AuthorizationDetails: claims.AuthorizationDetails,
 	}
 
 	res.Phone = ""
@@ -134,10 +143,27 @@ func ParseStandardJwtToken(token string, cert *Cert) (*ClaimsStandard, error) {
 }
 
 func ParseStandardJwtTokenByApplication(token string, application *Application) (*ClaimsStandard, error) {
-	cert, err := getCertByApplication(application)
+	cert, err := getCertByApplicationOfToken(application, token)
 	if err != nil {
 		return nil, err
 	}
 
-	return ParseStandardJwtToken(token, cert)
+	return parseStandardJwtTokenOfApplication(token, application, cert)
+}
+
+// parseStandardJwtTokenOfApplication verifies a token an application uses itself, with its client secret when it is signed with HMAC
+func parseStandardJwtTokenOfApplication(token string, application *Application, cert *Cert) (*ClaimsStandard, error) {
+	if !isHmacJwtToken(token) {
+		return ParseStandardJwtToken(token, cert)
+	}
+
+	t, err := parseHmacJwtToken(token, application, &ClaimsStandard{})
+	if err != nil {
+		return nil, err
+	}
+	claims := t.Claims.(*ClaimsStandard)
+	if claims.UserStandard == nil {
+		claims.UserStandard = &UserStandard{}
+	}
+	return claims, nil
 }

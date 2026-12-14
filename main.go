@@ -22,13 +22,16 @@ import (
 	"github.com/beego/beego/v2/server/web"
 	"github.com/casdoor/casdoor/authz"
 	"github.com/casdoor/casdoor/conf"
+	"github.com/casdoor/casdoor/ee"
+	"github.com/casdoor/casdoor/ee/tlsserver"
+	"github.com/casdoor/casdoor/ee/tracing"
 	"github.com/casdoor/casdoor/ldap"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/proxy"
 	"github.com/casdoor/casdoor/radius"
 	"github.com/casdoor/casdoor/routers"
 	"github.com/casdoor/casdoor/service"
-	"github.com/casdoor/casdoor/tracing"
+	"github.com/casdoor/casdoor/upgrade"
 	"github.com/casdoor/casdoor/util"
 )
 
@@ -41,6 +44,8 @@ func main() {
 }
 
 func runServer() {
+	upgrade.CheckPendingUpgrade()
+
 	web.BConfig.WebConfig.Session.SessionOn = true
 	web.BConfig.WebConfig.Session.SessionName = "casdoor_session_id"
 	if redisConfig := conf.GetRedisConfig(); redisConfig == nil {
@@ -92,7 +97,9 @@ func runServer() {
 	object.InitSamlAssertionStore()
 	object.InitExpirePermissions()
 	object.InitUpdateSubscriptionStates()
-	object.InitSecurityPolicyJobs()
+	ee.InitSecurityPolicyJobs()
+	ee.InitPrivilegedAccessJobs()
+	ee.InitAccessReviewJobs()
 	tracing.Init()
 
 	object.InitSiteMap()
@@ -113,14 +120,17 @@ func runServer() {
 	web.SetStaticPath("/files", "files")
 	// https://studygolang.com/articles/2303
 	web.InsertFilter("*", web.BeforeStatic, routers.TracingFilter)
-	web.InsertFilter("/api/forward-auth", web.BeforeStatic, routers.ForwardAuthFilter)
+	web.InsertFilter(service.ForwardAuthPath, web.BeforeStatic, routers.ForwardAuthFilter)
+	web.InsertFilter(service.ForwardAuthPath+"/*", web.BeforeStatic, routers.ForwardAuthFilter)
 	web.InsertFilter("*", web.BeforeStatic, routers.RequestBodyFilter)
 	web.InsertFilter("*", web.BeforeStatic, routers.ContentTypeFilter)
 	web.InsertFilter("*", web.BeforeStatic, routers.UploadedFileFilter)
+	web.InsertFilter("*", web.BeforeRouter, routers.SessionCookieFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.StaticFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.AutoSigninFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.CorsFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.TimeoutFilter)
+	web.InsertFilter("*", web.BeforeRouter, routers.NotFoundApiFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.ApiFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.PrometheusFilter)
 	web.InsertFilter("*", web.BeforeRouter, routers.RecordMessage)
@@ -163,10 +173,13 @@ func runServer() {
 
 	// Start webhook delivery worker
 	object.StartWebhookDeliveryWorker()
+	ee.StartProvisioningWorker()
 
 	if len(object.SiteMap) != 0 {
 		service.Start()
 	}
 
-	web.RunWithMiddleWares(fmt.Sprintf(":%v", port), routers.BasePathMiddleware)
+	tlsserver.Start(port, routers.RequestPathMiddleware)
+
+	web.RunWithMiddleWares(fmt.Sprintf(":%v", port), routers.RequestPathMiddleware)
 }

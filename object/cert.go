@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/casdoor/casdoor/certificate"
-	"github.com/casdoor/casdoor/gm"
+	"github.com/casdoor/casdoor/ee/gm"
 	"github.com/casdoor/casdoor/i18n"
 	"github.com/casdoor/casdoor/util"
 	"github.com/xorm-io/core"
@@ -47,6 +47,11 @@ type Cert struct {
 
 	Certificate string `xorm:"mediumtext" json:"certificate"`
 	PrivateKey  string `xorm:"mediumtext" json:"privateKey"`
+
+	// "HSM" when the private key stays in the hardware security module set in app.conf, found by KeyReference: a
+	// PKCS #11 CKA_LABEL (or "id:<hex CKA_ID>")
+	KeyStorage   string `xorm:"varchar(100)" json:"keyStorage"`
+	KeyReference string `xorm:"varchar(200)" json:"keyReference"`
 
 	KeyId               string `xorm:"varchar(100)" json:"keyId"`
 	PreviousKeyId       string `xorm:"varchar(100)" json:"previousKeyId"`
@@ -181,7 +186,7 @@ func UpdateCert(id string, cert *Cert) (bool, error) {
 		}
 	}
 
-	err = cert.populateContent()
+	err = cert.PopulateContent()
 	if err != nil {
 		return false, err
 	}
@@ -218,7 +223,7 @@ func CheckCertName(cert *Cert, oldId string, lang string) error {
 }
 
 func AddCert(cert *Cert) (bool, error) {
-	err := cert.populateContent()
+	err := cert.PopulateContent()
 	if err != nil {
 		return false, err
 	}
@@ -244,7 +249,14 @@ func (p *Cert) GetId() string {
 	return fmt.Sprintf("%s/%s", p.Owner, p.Name)
 }
 
-func (p *Cert) populateContent() error {
+func (p *Cert) PopulateContent() error {
+	if p.IsHsmKey() {
+		if PopulateHsmContentHook == nil {
+			return fmt.Errorf("HSM keys need the enterprise features")
+		}
+		return PopulateHsmContentHook(p)
+	}
+
 	if p.Certificate != "" && p.PrivateKey != "" {
 		return nil
 	}
@@ -263,6 +275,12 @@ func (p *Cert) populateContent() error {
 		return nil
 	}
 
+	// a certificate saved without its private key is a public key, such as the client certificate of private_key_jwt,
+	// the key pair is only generated when both are empty
+	if p.Certificate != "" {
+		return nil
+	}
+
 	if len(p.CryptoAlgorithm) < 3 {
 		err := fmt.Errorf("populateContent() error, unsupported crypto algorithm: %s", p.CryptoAlgorithm)
 		return err
@@ -270,6 +288,16 @@ func (p *Cert) populateContent() error {
 
 	if p.CryptoAlgorithm == "RSA" {
 		p.CryptoAlgorithm = "RS256"
+	}
+
+	if IsPqcAlgorithm(p.CryptoAlgorithm) {
+		certificate, privateKey, err := generatePqcKeys(p.CryptoAlgorithm, p.ExpireInYears, p.Name, p.Owner)
+		if err != nil {
+			return err
+		}
+		p.Certificate = certificate
+		p.PrivateKey = privateKey
+		return nil
 	}
 
 	if p.CryptoAlgorithm == gm.Alg {
@@ -343,7 +371,7 @@ func RenewCert(cert *Cert) (bool, error) {
 	return UpdateCert(cert.GetId(), cert)
 }
 
-func getCertByApplication(application *Application) (*Cert, error) {
+func GetCertByApplication(application *Application) (*Cert, error) {
 	if application.Cert != "" {
 		return GetCertEx(util.GetId(application.Organization, application.Cert))
 	} else {
@@ -370,6 +398,15 @@ func certChangeTrigger(owner string, oldName string, newName string) error {
 		appSession = appSession.And("organization=?", owner)
 	}
 	_, err = appSession.Cols("cert").Update(&Application{Cert: newName})
+	if err != nil {
+		return err
+	}
+
+	clientCertSession := session.Where("client_cert=?", oldName)
+	if owner != "admin" {
+		clientCertSession = clientCertSession.And("organization=?", owner)
+	}
+	_, err = clientCertSession.Cols("client_cert").Update(&Application{ClientCert: newName})
 	if err != nil {
 		return err
 	}

@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v3
       - uses: actions/setup-node@v3
         with:
-          node-version: 20
+          node-version: 24
           cache: "yarn"
           cache-dependency-path: ./web/yarn.lock
       - run: yarn install
@@ -88,7 +88,7 @@ jobs:
             "name": "casdoor-web",
             "version": "0.0.0-c${GITHUB_SHA}",
             "description": "The built frontend of Casdoor commit ${GITHUB_SHA}, for serving it from a CDN",
-            "license": "Apache-2.0",
+            "license": "SEE LICENSE IN LICENSE",
             "homepage": "https://casdoor.org",
             "repository": {
               "type": "git",
@@ -96,6 +96,7 @@ jobs:
             }
           }
           EOF
+          printf '%s\n' "The code built from the directories named ee (web/src/ee) is licensed under the Casdoor Enterprise License: https://github.com/casdoor/casdoor/blob/${GITHUB_SHA}/ee/LICENSE" "Everything else is licensed under the Apache License 2.0: https://github.com/casdoor/casdoor/blob/${GITHUB_SHA}/LICENSE" > LICENSE
           if npm view "casdoor-web@0.0.0-c${GITHUB_SHA}" version >/dev/null 2>&1; then
             echo "casdoor-web@0.0.0-c${GITHUB_SHA} is already published, skipping"
           else
@@ -182,7 +183,7 @@ jobs:
           initAdminPassword: "123"
       - uses: actions/setup-node@v3
         with:
-          node-version: 20
+          node-version: 24
           cache: "yarn"
           cache-dependency-path: ./web/yarn.lock
       # Restored before `yarn install`, whose Cypress postinstall is what fills
@@ -332,6 +333,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.version.outputs.casdoor }}
+          build-args: VERSION=${{ github.ref_name }}
 
       - name: Push All In One Version to Docker Hub
         uses: docker/build-push-action@v3
@@ -341,6 +343,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.version.outputs['casdoor-all-in-one'] }}
+          build-args: VERSION=${{ github.ref_name }}
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v1

@@ -485,6 +485,12 @@ func (idp *GothIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	if session, ok := idp.Session.(*apple.Session); ok && gothUser.RawData == nil {
+		gothUser.RawData = map[string]interface{}{
+			"email_verified":   session.ID.EmailVerified,
+			"is_private_email": session.ID.IsPrivateEmail,
+		}
+	}
 	return getUser(gothUser, idp.Provider.Name()), nil
 }
 
@@ -582,7 +588,20 @@ func isGothEmailVerified(gothUser goth.User, provider string) bool {
 			return v == "true"
 		}
 	}
+	if provider == "azureadv2" || provider == "microsoftonline" {
+		return isMicrosoftEmailVerified(gothUser)
+	}
 	return gothEmailVerifiedProviders[provider]
+}
+
+// isMicrosoftEmailVerified trusts the Graph mail only when it is the user's own UPN, whose
+// domain the tenant has proven it owns; the mail attribute alone can be set to anything.
+func isMicrosoftEmailVerified(gothUser goth.User) bool {
+	upn, _ := gothUser.RawData["userPrincipalName"].(string)
+	if upn == "" || strings.Contains(upn, "#EXT#") {
+		return false
+	}
+	return strings.EqualFold(gothUser.Email, upn)
 }
 
 func getName(firstName, lastName string) string {

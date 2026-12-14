@@ -24,11 +24,15 @@ import (
 	notify "github.com/casdoor/notify2"
 )
 
-// isTenantProvider reports a provider an organization admin manages, as opposed to the global
-// ones ("admin") and the ones of "built-in", which only global admins manage. The hosts of a
-// tenant provider must not reach the intranet, like the webhooks of the organizations.
+// IsTenantOwner reports an organization whose providers an organization admin manages, as opposed to
+// "admin" and "built-in", which only global admins manage, and the organizations a global admin trusts.
+// The hosts of a tenant provider must not reach the intranet, like the webhooks of the organizations.
+func IsTenantOwner(owner string) bool {
+	return owner != "admin" && owner != "built-in" && !isTrustedOrganization(owner)
+}
+
 func isTenantProvider(provider *Provider) bool {
-	return provider.Owner != "admin" && provider.Owner != "built-in"
+	return IsTenantOwner(provider.Owner)
 }
 
 func checkTenantProviderHost(provider *Provider, host string) error {
@@ -53,12 +57,19 @@ func getProviderHttpClient(provider *Provider) *http.Client {
 }
 
 func restrictTenantEmailProvider(provider *Provider, emailProvider email.EmailProvider) {
-	if httpProvider, ok := emailProvider.(*email.HttpEmailProvider); ok {
-		httpProvider.SetHttpClient(getTenantHttpClient(provider))
+	switch p := emailProvider.(type) {
+	case *email.HttpEmailProvider:
+		p.SetHttpClient(getTenantHttpClient(provider))
+	case *email.Microsoft365EmailProvider:
+		p.SetHttpClient(getTenantHttpClient(provider))
+	case *email.MicrosoftGraphEmailProvider:
+		p.SetHttpClient(getTenantHttpClient(provider))
+	case *email.GmailEmailProvider:
+		p.SetHttpClient(getTenantHttpClient(provider))
 	}
 }
 
-func restrictNotificationClient(client notify.Notifier, httpClient *http.Client) {
+func RestrictNotificationClient(client notify.Notifier, httpClient *http.Client) {
 	if httpNotificationClient, ok := client.(*notification.HttpNotificationClient); ok {
 		httpNotificationClient.SetHttpClient(httpClient)
 	}

@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/core/logs"
+	"github.com/casdoor/casdoor/captcha"
+	"github.com/casdoor/casdoor/ee"
 	"github.com/casdoor/casdoor/form"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/util"
@@ -63,6 +65,7 @@ type Captcha struct {
 	ClientId2     string `json:"clientId2"`
 	ClientSecret2 string `json:"clientSecret2"`
 	SubType       string `json:"subType"`
+	ChallengeUrl  string `json:"challengeUrl,omitempty"`
 }
 
 // this API is used by "Api URL" of Flarum's FoF Passport plugin
@@ -177,7 +180,7 @@ func (c *ApiController) Signup() {
 	userEmailVerified := false
 
 	if application.IsSignupFieldVisible("Email") && application.GetSignupFieldRule("Email") != "No verification" && authForm.Email != "" {
-		err = object.CheckVerifyCodeWithLimitAndIp(nil, clientIp, authForm.Email, authForm.EmailCode, c.GetAcceptLanguage())
+		err = object.CheckVerifyCodeWithLimitAndIp(organization.Name, nil, clientIp, authForm.Email, authForm.EmailCode, c.GetAcceptLanguage())
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
@@ -187,14 +190,17 @@ func (c *ApiController) Signup() {
 	}
 
 	var checkPhone string
+	userPhoneVerified := false
 	if application.IsSignupFieldVisible("Phone") && application.GetSignupFieldRule("Phone") != "No verification" && authForm.Phone != "" {
 		checkPhone, _ = util.GetE164Number(authForm.Phone, authForm.CountryCode)
 
-		err = object.CheckVerifyCodeWithLimitAndIp(nil, clientIp, checkPhone, authForm.PhoneCode, c.GetAcceptLanguage())
+		err = object.CheckVerifyCodeWithLimitAndIp(organization.Name, nil, clientIp, checkPhone, authForm.PhoneCode, c.GetAcceptLanguage())
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
 		}
+
+		userPhoneVerified = true
 	}
 
 	id, err := object.GenerateIdForNewUser(application)
@@ -259,6 +265,7 @@ func (c *ApiController) Signup() {
 		Invitation:        invitationName,
 		InvitationCode:    authForm.InvitationCode,
 		EmailVerified:     userEmailVerified,
+		PhoneVerified:     userPhoneVerified,
 		RegisterType:      "Application Signup",
 		RegisterSource:    fmt.Sprintf("%s/%s", authForm.Organization, application.Name),
 	}
@@ -290,6 +297,13 @@ func (c *ApiController) Signup() {
 		user.Tag = application.DefaultTag
 	}
 
+	application.ApplySignupApproval(user)
+
+	if deny := object.RunSignupFlows(user, application.Name, clientIp, c.Ctx.Request, object.FlowTriggerPreSignup); deny != "" {
+		c.ResponseError(deny)
+		return
+	}
+
 	affected, err := object.AddUser(user, c.GetAcceptLanguage())
 	if err != nil {
 		c.ResponseError(err.Error())
@@ -300,6 +314,7 @@ func (c *ApiController) Signup() {
 		c.ResponseError(c.T("account:Failed to add user"), util.StructToJson(user))
 		return
 	}
+	object.RunSignupFlows(user, application.Name, clientIp, c.Ctx.Request, object.FlowTriggerPostSignup)
 
 	err = object.AddUserToOriginalDatabase(user)
 	if err != nil {
@@ -316,15 +331,38 @@ func (c *ApiController) Signup() {
 		}
 	}
 
-	if user.Type == "normal-user" {
-		c.renewSessionIdForUser(user.GetId())
-		c.SetSessionUsername(user.GetId())
-	} else if user.Type == "paid-user" {
-		c.SetSession("paidUsername", user.GetId())
+	// no session or authorization code until an administrator approves the user
+	if !user.PendingApproval {
+		if user.Type == "normal-user" {
+			c.renewSessionIdForUser(user.GetId())
+			c.SetSessionUsername(user.GetId())
+
+			// the session has to be recorded like a sign-in, otherwise SSO logout cannot find and end it
+			sessionId := c.Ctx.Input.CruSession.SessionID(context.Background())
+			_, err = object.AddSession(&object.Session{
+				Owner:       user.Owner,
+				Name:        user.Name,
+				Application: application.Name,
+				SessionId:   []string{sessionId},
+				SessionInfos: []*object.SessionInfo{{
+					SessionId:      sessionId,
+					CreatedTime:    util.GetCurrentTime(),
+					LastActiveTime: util.GetCurrentTime(),
+					Ip:             clientIp,
+					UserAgent:      c.Ctx.Request.UserAgent(),
+				}},
+			})
+			if err != nil {
+				c.ResponseError(err.Error())
+				return
+			}
+		} else if user.Type == "paid-user" {
+			c.SetSession("paidUsername", user.GetId())
+		}
 	}
 
 	if authForm.Email != "" {
-		err = object.DisableVerificationCode(authForm.Email)
+		err = object.DisableVerificationCode(organization.Name, nil, authForm.Email)
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
@@ -332,7 +370,7 @@ func (c *ApiController) Signup() {
 	}
 
 	if checkPhone != "" {
-		err = object.DisableVerificationCode(checkPhone)
+		err = object.DisableVerificationCode(organization.Name, nil, checkPhone)
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
@@ -344,6 +382,11 @@ func (c *ApiController) Signup() {
 
 	userId := user.GetId()
 	util.LogInfo(c.Ctx, "API: [%s] is signed up as new user", userId)
+
+	if user.PendingApproval {
+		c.ResponseOk(userId, "pending-approval")
+		return
+	}
 
 	// Check if this is an OAuth flow and automatically generate code
 	clientId := c.Ctx.Input.Query("clientId")
@@ -385,6 +428,11 @@ func (c *ApiController) Signup() {
 		return
 	}
 
+	if clientId != "" && isSigninPending {
+		c.ResponseOk(userId, "signin-pending")
+		return
+	}
+
 	c.ResponseOk(userId)
 }
 
@@ -407,7 +455,27 @@ func (c *ApiController) Logout() {
 
 	user := c.GetSessionUsername()
 
-	if idTokenHint == "" {
+	var token *object.Token
+	if idTokenHint != "" {
+		var err error
+		token, err = object.GetTokenByIdToken(idTokenHint)
+		if err != nil {
+			c.ResponseError(err.Error())
+			return
+		}
+		// RPs still holding a hint issued before ID tokens were split from access tokens
+		if token == nil {
+			token, err = object.GetTokenByAccessToken(idTokenHint)
+			if err != nil {
+				c.ResponseError(err.Error())
+				return
+			}
+		}
+	}
+
+	// a hint whose token is already gone (logged out before, or deleted) still ends the current session,
+	// so that logging out twice is not an error
+	if token == nil {
 		// "id_token_hint" is only RECOMMENDED (not REQUIRED) by the OIDC RP-Initiated Logout
 		// spec, so when it is absent we log the user out based on the current session. Some
 		// clients (e.g. Gitea) only send "post_logout_redirect_uri" (optionally with
@@ -432,6 +500,9 @@ func (c *ApiController) Logout() {
 			// URI be validated without an "id_token_hint".
 			if redirectUri != "" && application != nil {
 				c.redirectToPostLogout(application, redirectUri, state)
+				return
+			}
+			if c.redirectAfterLogout(application, "") {
 				return
 			}
 			c.ResponseOk()
@@ -466,6 +537,10 @@ func (c *ApiController) Logout() {
 			return
 		}
 
+		if c.redirectAfterLogout(application, bcOwner) {
+			return
+		}
+
 		if application == nil || application.Name == "app-built-in" || application.HomepageUrl == "" {
 			c.ResponseOk(user)
 			return
@@ -473,24 +548,6 @@ func (c *ApiController) Logout() {
 		c.ResponseOk(user, application.HomepageUrl)
 		return
 	} else {
-		token, err := object.GetTokenByIdToken(idTokenHint)
-		if err != nil {
-			c.ResponseError(err.Error())
-			return
-		}
-		// RPs still holding a hint issued before ID tokens were split from access tokens
-		if token == nil {
-			token, err = object.GetTokenByAccessToken(idTokenHint)
-			if err != nil {
-				c.ResponseError(err.Error())
-				return
-			}
-		}
-		if token == nil {
-			c.ResponseError(c.T("token:Token not found, invalid accessToken"))
-			return
-		}
-
 		application, err := object.GetApplication(util.GetId(token.Owner, token.Application))
 		if err != nil {
 			c.ResponseError(err.Error())
@@ -552,12 +609,48 @@ func (c *ApiController) Logout() {
 
 		// "post_logout_redirect_uri" has been made optional, see: https://github.com/casdoor/casdoor/issues/2151
 		if redirectUri == "" {
+			if c.redirectAfterLogout(application, token.Organization) {
+				return
+			}
 			c.ResponseOk()
 			return
 		}
 		c.redirectToPostLogout(application, redirectUri, state)
 		return
 	}
+}
+
+// isBrowserNavigation reports whether the browser itself opened the URL, as when an RP sends the user agent
+// to the end_session_endpoint, rather than a page fetching it or a backend calling it
+func (c *ApiController) isBrowserNavigation() bool {
+	if mode := c.Ctx.Request.Header.Get("Sec-Fetch-Mode"); mode != "" {
+		return mode == "navigate"
+	}
+	return strings.Contains(c.Ctx.Request.Header.Get("Accept"), "text/html")
+}
+
+// redirectAfterLogout sends a browser that opened the logout endpoint without "post_logout_redirect_uri" to the
+// application's homepage, or to the sign-in page, instead of leaving it on a JSON response
+func (c *ApiController) redirectAfterLogout(application *object.Application, organization string) bool {
+	if !c.isBrowserNavigation() {
+		return false
+	}
+
+	if application != nil && application.Name != "app-built-in" && application.HomepageUrl != "" {
+		c.Ctx.Redirect(http.StatusFound, application.HomepageUrl)
+		return true
+	}
+
+	if application != nil {
+		organization = application.Organization
+	}
+	originFrontend, _ := object.GetOriginFromHost(c.Ctx.Request.Host)
+	loginUrl := fmt.Sprintf("%s/login", originFrontend)
+	if organization != "" && organization != "built-in" {
+		loginUrl = fmt.Sprintf("%s/login/%s", originFrontend, url.PathEscape(organization))
+	}
+	c.Ctx.Redirect(http.StatusFound, loginUrl)
+	return true
 }
 
 // redirectToPostLogout validates "post_logout_redirect_uri" against the application's allowed
@@ -762,13 +855,22 @@ func (c *ApiController) GetAccount() {
 		return
 	}
 
+	isSigninPending, err := object.IsSigninPending(user)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	// the browser extension reads the user's own managed accounts with their passwords here
+	var ownManagedAccounts []object.ManagedAccount
 	managedAccounts := c.Ctx.Input.Query("managedAccounts")
-	if managedAccounts == "1" {
+	if managedAccounts == "1" && !isSigninPending {
 		user, err = object.ExtendManagedAccountsWithUser(user)
 		if err != nil {
 			c.ResponseError(err.Error())
 			return
 		}
+		ownManagedAccounts = append(ownManagedAccounts, user.ManagedAccounts...)
 	}
 
 	err = object.ExtendUserWithRolesAndPermissions(user)
@@ -796,21 +898,38 @@ func (c *ApiController) GetAccount() {
 		c.ResponseError(err.Error())
 		return
 	}
+	if ownManagedAccounts != nil && u != nil {
+		u.ManagedAccounts = ownManagedAccounts
+	}
 
 	if organization != nil && len(organization.CountryCodes) == 1 && u != nil && u.CountryCode == "" {
 		u.CountryCode = organization.CountryCodes[0]
 	}
 
-	accessToken := c.GetSessionToken()
-	if accessToken == "" {
-		accessToken, err = object.GetAccessTokenByUser(user, c.Ctx.Request.Host)
-		if err != nil {
-			c.ResponseError(err.Error())
-			return
+	accessToken := ""
+	if !isSigninPending {
+		accessToken = c.GetSessionToken()
+		if accessToken == "" {
+			accessToken, err = object.GetAccessTokenByUser(user, c.Ctx.Request.Host)
+			if err != nil {
+				c.ResponseError(err.Error())
+				return
+			}
+			c.SetSessionToken(accessToken)
 		}
-		c.SetSessionToken(accessToken)
 	}
 	u.AccessToken = accessToken
+
+	delegatedAdmin, err := ee.GetDelegatedAdminInfo(user)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	pendingAccessReviews, err := ee.GetPendingReviewItemCount(user.Owner, user.Name)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
 
 	resp := Response{
 		Status: "ok",
@@ -818,6 +937,7 @@ func (c *ApiController) GetAccount() {
 		Name:   user.Name,
 		Data:   u,
 		Data2:  organization,
+		Data3:  map[string]interface{}{"delegatedAdmin": delegatedAdmin, "pendingAccessReviews": pendingAccessReviews},
 	}
 	c.Data["json"] = resp
 	c.ServeJSON()
@@ -937,6 +1057,19 @@ func (c *ApiController) GetCaptcha() {
 
 			c.ResponseOk(Captcha{Owner: captchaProvider.Owner, Name: captchaProvider.Name, Type: captchaProvider.Type, CaptchaId: id, CaptchaImage: img})
 			return
+		} else if captchaProvider.Type == "ALTCHA" {
+			challengeUrl := "/api/get-altcha-challenge?id=" + url.QueryEscape(captchaProvider.GetId())
+			if captchaProvider.Endpoint != "" {
+				challengeUrl = captcha.GetAltchaChallengeUrl(captchaProvider.Endpoint, captchaProvider.ClientId)
+			}
+			c.ResponseOk(Captcha{
+				Owner:        captchaProvider.Owner,
+				Name:         captchaProvider.Name,
+				Type:         captchaProvider.Type,
+				ClientSecret: "***",
+				ChallengeUrl: challengeUrl,
+			})
+			return
 		} else if captchaProvider.Type != "" {
 			c.ResponseOk(Captcha{
 				Owner:         captchaProvider.Owner,
@@ -953,6 +1086,37 @@ func (c *ApiController) GetCaptcha() {
 	}
 
 	c.ResponseOk(Captcha{Type: "none"})
+}
+
+// GetAltchaChallenge
+// @Tag Login API
+// @Title GetAltchaChallenge
+// @Description Get a proof-of-work challenge of an ALTCHA captcha provider that has no external server
+// @Param   id     query string true  "The id (owner/name) of the captcha provider"
+// @router /get-altcha-challenge [get]
+// @Success 200 {object} altcha.Challenge The Response object
+func (c *ApiController) GetAltchaChallenge() {
+	id := c.Ctx.Input.Query("id")
+
+	provider, err := object.GetCaptchaProviderByOwnerName(id, c.GetAcceptLanguage())
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	if provider.Type != "ALTCHA" || provider.Endpoint != "" {
+		c.ResponseError(c.T("verification:Invalid captcha provider."))
+		return
+	}
+
+	challenge, err := captcha.CreateAltchaChallenge(provider.ClientSecret)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.Ctx.Output.Header("Cache-Control", "no-store")
+	c.Data["json"] = challenge
+	c.ServeJSON()
 }
 
 func (c *ApiController) deleteUserSession(user string, beegoSessionId string) error {

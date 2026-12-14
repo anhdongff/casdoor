@@ -34,7 +34,7 @@ func verifyAuthFormCaptcha(captchaProvider *object.Provider, authForm *form.Auth
 	if captchaProvider.Type != "Default" {
 		clientSecret = captchaProvider.ClientSecret
 	}
-	return captcha.VerifyCaptchaByCaptchaType(captchaProvider.Type, authForm.CaptchaToken, captchaProvider.ClientId, clientSecret, captchaProvider.ClientId2)
+	return captcha.VerifyCaptchaByCaptchaType(captchaProvider.Type, captchaProvider.Endpoint, authForm.CaptchaToken, captchaProvider.ClientId, clientSecret, captchaProvider.ClientId2)
 }
 
 func (c *ApiController) checkOrgMasterVerificationCode(user *object.User, code string) (bool, error) {
@@ -62,13 +62,13 @@ func (c *ApiController) checkVerifyCodeOrOrgMasterCode(user *object.User, dest s
 	}
 
 	clientIp := util.GetClientIpFromRequest(c.Ctx.Request)
-	return object.CheckVerifyCodeOrMasterCodeWithLimitAndIp(user, organization.MasterVerificationCode, clientIp, dest, code, c.GetAcceptLanguage())
+	return object.CheckVerifyCodeOrMasterCodeWithLimitAndIp(user.Owner, user, organization.MasterVerificationCode, clientIp, dest, code, c.GetAcceptLanguage())
 }
 
-func (c *ApiController) verifyMfaPasscode(user *object.User, mfaUtil object.MfaInterface, passcode string) error {
+func (c *ApiController) verifyMfaPasscode(user *object.User, mfaProps *object.MfaProps, passcode string) error {
 	passed, err := c.checkOrgMasterVerificationCode(user, passcode)
 	if err != nil || passed {
 		return err
 	}
-	return mfaUtil.Verify(passcode, c.GetAcceptLanguage())
+	return object.VerifyMfaPasscode(user, mfaProps, passcode, c.GetAcceptLanguage())
 }

@@ -1,7 +1,7 @@
 import * as React from "react";
 import i18next from "i18next";
-import {ExternalLink, Monitor, Search, ShieldCheck, Smartphone} from "lucide-react";
-import {Link, useNavigate} from "react-router-dom";
+import {ExternalLink, Monitor, Search, ShieldCheck, Smartphone, Upload, X} from "lucide-react";
+import {Link, useNavigate, useSearchParams} from "react-router-dom";
 import {Badge} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
 import {Card} from "@/components/ui/card";
@@ -29,8 +29,58 @@ export default function MarketplacePage() {
   const [index, setIndex] = React.useState<any>(null);
   const [installed, setInstalled] = React.useState<any[]>([]);
   const [type, setType] = React.useState("all");
-  const [search, setSearch] = React.useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [search, setSearch] = React.useState(() => searchParams.get("q") ?? "");
+  // "?edition=Enterprise" lists only the paid entries of that edition, as linked from the editions page
+  const editionFilter = searchParams.get("edition") ?? "";
   const [selected, setSelected] = React.useState<any>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  // an integration that isn't in the Marketplace, from the bundle.json its build wrote and, for an action, the module next to it
+  const openFiles = async(fileList: FileList | null) => {
+    const files = Array.from(fileList ?? []);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    let bundle: any = null;
+    let text = "";
+    for (const file of files.filter((f) => f.name.toLowerCase().endsWith(".json"))) {
+      text = await file.text();
+      try {
+        bundle = JSON.parse(text);
+      } catch {
+        bundle = null;
+      }
+      if (bundle?.manifest) {
+        break;
+      }
+    }
+    const manifest = bundle?.manifest;
+    if (!manifest?.id || !IntegrationTypes.includes(manifest.type)) {
+      Setting.showMessage("error", i18next.t("integration:Not a bundle file"));
+      return;
+    }
+
+    let module = "";
+    if (manifest.type === "action") {
+      const moduleName = bundle.files?.["action.json"]?.module ?? "";
+      const moduleFile = files.find((file) => file.name === moduleName);
+      if (!moduleFile) {
+        Setting.showMessage("error", i18next.t("integration:Choose the module too").replace("{name}", moduleName || ".wasm"));
+        return;
+      }
+      module = await readBase64(moduleFile);
+    }
+
+    setSelected({
+      id: manifest.id,
+      type: manifest.type,
+      name: manifest.name,
+      description: manifest.description,
+      latest: manifest.version,
+      local: {bundle, text, module},
+    });
+  };
 
   const fetchIndex = React.useCallback((refresh: boolean) => {
     setLoading(true);
@@ -67,6 +117,7 @@ export default function MarketplacePage() {
     return (index?.integrations ?? [])
       .filter((item: any) => IntegrationTypes.includes(item.type))
       .filter((item: any) => type === "all" || item.type === type)
+      .filter((item: any) => !editionFilter || (item.edition ?? "").toLowerCase() === editionFilter.toLowerCase())
       .filter((item: any) => {
         if (!filter) {
           return true;
@@ -74,7 +125,7 @@ export default function MarketplacePage() {
         const text = [item.id, getLocalized(item.name), getLocalized(item.description), ...(item.tags ?? []), ...(item.categories ?? [])].join(" ");
         return text.toLowerCase().includes(filter);
       });
-  }, [index, type, search]);
+  }, [index, type, search, editionFilter]);
 
   const getInstalledCount = (id: string) => installed.filter((integration) => integration.integrationId === id).length;
 
@@ -95,6 +146,15 @@ export default function MarketplacePage() {
             <Button variant="outline" onClick={() => fetchIndex(true)} disabled={loading}>
               {i18next.t("general:Refresh")}
             </Button>
+            {Setting.isAdminUser(account) ? (
+              <>
+                <Button variant="outline" className="gap-1.5" title={i18next.t("integration:Install from file help")} onClick={() => fileInputRef.current?.click()}>
+                  <Upload className="size-4" />
+                  {i18next.t("integration:Install from file")}
+                </Button>
+                <input ref={fileInputRef} type="file" accept=".json,.wasm" multiple className="hidden" onChange={(e) => openFiles(e.target.files)} />
+              </>
+            ) : null}
           </>
         }
       />
@@ -108,6 +168,20 @@ export default function MarketplacePage() {
             ))}
           </TabsList>
         </Tabs>
+        {editionFilter ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="gap-1 rounded-full sm:ml-auto"
+            onClick={() => {
+              searchParams.delete("edition");
+              setSearchParams(searchParams, {replace: true});
+            }}
+          >
+            {getEditionText(editionFilter.charAt(0).toUpperCase() + editionFilter.slice(1).toLowerCase())}
+            <X className="size-3.5" />
+          </Button>
+        ) : null}
         <div className="relative sm:w-72">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input className="pl-8" placeholder={i18next.t("general:Search")} value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -117,9 +191,9 @@ export default function MarketplacePage() {
       {loading && !index ? (
         <Loading />
       ) : integrations.length === 0 ? (
-        <p className="py-16 text-center text-muted-foreground">{i18next.t("general:No data")}</p>
+        <p className="py-16 text-center text-muted-foreground" data-tour="marketplace-items">{i18next.t("general:No data")}</p>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-tour="marketplace-items">
           {integrations.map((item: any) => {
             const name = getLocalized(item.name) || item.id;
             const installedCount = getInstalledCount(item.id);
@@ -204,20 +278,69 @@ function InstallDialog({item, organizationName, installed, onClose}: {
   const [clientSecret, setClientSecret] = React.useState("");
   const [installing, setInstalling] = React.useState(false);
   const [previewApplication, setPreviewApplication] = React.useState<any>(null);
+  // what already has the name, checked for the name in checkedName; the suggested name moves on while the user hasn't typed one
+  const [nameConflict, setNameConflict] = React.useState("");
+  const [checkedName, setCheckedName] = React.useState("");
+  const [isNameEdited, setIsNameEdited] = React.useState(false);
 
   React.useEffect(() => {
-    IntegrationBackend.getMarketplaceBundle(organizationName, item.id).then((res: any) => {
-      if (res.status === "ok") {
-        setBundle(res.data);
-        const defaults: Record<string, string> = {};
-        for (const variable of res.data?.manifest?.variables ?? []) {
-          defaults[variable.name] = variable.type === "color" ? variable.example ?? "" : "";
-        }
-        setVariables(defaults);
-      } else {
-        setError(res.msg);
+    if (!name) {
+      setNameConflict("");
+      setCheckedName("");
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      IntegrationBackend.getIntegrationNameConflict(organizationName, name, item.type)
+        .then((res: any) => {
+          if (cancelled) {
+            return;
+          }
+          const conflict = res.status === "ok" ? res.data ?? "" : "";
+          if (conflict && conflict !== "invalid" && !isNameEdited) {
+            const match = name.match(/-(\d+)$/);
+            const next = match ? Number(match[1]) + 1 : 2;
+            if (next <= 50) {
+              setName(`${item.id}-${next}`);
+              return;
+            }
+          }
+          setNameConflict(conflict);
+          setCheckedName(name);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setNameConflict("");
+            setCheckedName(name);
+          }
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [name, item, organizationName, isNameEdited]);
+
+  React.useEffect(() => {
+    const applyBundle = (data: any) => {
+      setBundle(data);
+      const defaults: Record<string, string> = {};
+      for (const variable of data?.manifest?.variables ?? []) {
+        defaults[variable.name] = variable.type === "color" ? variable.example ?? "" : "";
       }
-    });
+      setVariables(defaults);
+    };
+    if (item.local) {
+      applyBundle(item.local.bundle);
+    } else {
+      IntegrationBackend.getMarketplaceBundle(organizationName, item.id).then((res: any) => {
+        if (res.status === "ok") {
+          applyBundle(res.data);
+        } else {
+          setError(res.msg);
+        }
+      });
+    }
     if (item.type !== "app") {
       ApplicationBackend.getApplicationsByOrganization("admin", organizationName).then((res: any) => {
         if (res.status === "ok") {
@@ -244,7 +367,24 @@ function InstallDialog({item, organizationName, installed, onClose}: {
 
   const manifestVariables: any[] = bundle?.manifest?.variables ?? [];
   const actionKind = getActionKind(bundle);
+  const getVariableError = (variable: any) => {
+    const value = variables[variable.name]?.trim() ?? "";
+    if (!value) {
+      return "";
+    }
+    if (variable.type === "color" && !/^#[0-9a-fA-F]{6}$/.test(value)) {
+      return i18next.t("integration:Color format error");
+    }
+    if (variable.type === "url" && !isHttpUrl(value)) {
+      return i18next.t("integration:URL format error");
+    }
+    return "";
+  };
+  const nameError = checkedName === name ? getNameConflictText(nameConflict, name) : "";
   const isMissing = !name
+    || checkedName !== name
+    || nameConflict !== ""
+    || manifestVariables.some((variable) => getVariableError(variable) !== "")
     || manifestVariables.some((variable) => variable.required && !variables[variable.name]?.trim())
     || (item.type === "provider" && (!clientId || !clientSecret))
     || (item.type === "theme" && !application);
@@ -260,6 +400,8 @@ function InstallDialog({item, organizationName, installed, onClose}: {
       application,
       clientId,
       clientSecret,
+      bundle: item.local?.text ?? "",
+      module: item.local?.module ?? "",
     })
       .then((res: any) => {
         setInstalling(false);
@@ -285,6 +427,7 @@ function InstallDialog({item, organizationName, installed, onClose}: {
     return [variable.name, value && valid ? value : variable.example ?? ""];
   }));
   const theme = bundle?.files?.["theme.json"];
+  const replacedTheme = isTheme && application ? installed.find((integration) => integration.type === "theme" && integration.application === application) : null;
   const applicationOptions = applications.map((app) => ({id: app.name, name: app.displayName ? `${app.displayName} (${app.name})` : app.name}));
 
   return (
@@ -302,6 +445,7 @@ function InstallDialog({item, organizationName, installed, onClose}: {
 
         <p className="text-sm text-muted-foreground">{getLocalized(item.description)}</p>
         <p className="text-sm">{getInstallSummary(item.type, itemName, actionKind)}</p>
+        {item.local ? <p className="text-sm text-warning">{i18next.t("integration:Install from file warning")}</p> : null}
 
         <div className={isTheme ? "grid gap-6 lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]" : undefined}>
           {error ? (
@@ -314,7 +458,15 @@ function InstallDialog({item, organizationName, installed, onClose}: {
                 <Input value={organizationName} disabled />
               </FieldRow>
               <FieldRow label={i18next.t("general:Name")} required help={i18next.t("integration:Name help")}>
-                <Input value={name} onChange={(e) => setName(e.target.value)} />
+                <Input
+                  value={name}
+                  aria-invalid={nameError !== ""}
+                  onChange={(e) => {
+                    setIsNameEdited(true);
+                    setName(e.target.value);
+                  }}
+                />
+                {nameError ? <p className="text-xs text-destructive">{nameError}</p> : null}
               </FieldRow>
 
               {manifestVariables.map((variable) => (
@@ -329,12 +481,13 @@ function InstallDialog({item, organizationName, installed, onClose}: {
                       <input
                         type="color"
                         className="h-9 w-12 cursor-pointer rounded-md border bg-transparent p-1"
-                        value={/^#[0-9a-fA-F]{6}$/.test(variables[variable.name] ?? "") ? variables[variable.name] : "#000000"}
+                        value={/^#[0-9a-fA-F]{6}$/.test(variables[variable.name]?.trim() ?? "") ? variables[variable.name].trim() : "#000000"}
                         onChange={(e) => setVariables({...variables, [variable.name]: e.target.value})}
                       />
                       <Input
                         value={variables[variable.name] ?? ""}
                         placeholder={variable.example}
+                        aria-invalid={getVariableError(variable) !== ""}
                         onChange={(e) => setVariables({...variables, [variable.name]: e.target.value})}
                       />
                     </div>
@@ -342,9 +495,11 @@ function InstallDialog({item, organizationName, installed, onClose}: {
                     <Input
                       value={variables[variable.name] ?? ""}
                       placeholder={variable.example}
+                      aria-invalid={getVariableError(variable) !== ""}
                       onChange={(e) => setVariables({...variables, [variable.name]: e.target.value})}
                     />
                   )}
+                  {getVariableError(variable) ? <p className="text-xs text-destructive">{getVariableError(variable)}</p> : null}
                 </FieldRow>
               ))}
 
@@ -390,7 +545,7 @@ function InstallDialog({item, organizationName, installed, onClose}: {
                 </>
               ) : null}
 
-              {bundle?.manifest?.downloads?.length ? (
+              {bundle?.manifest?.downloads?.length && !item.local ? (
                 <FieldRow label={i18next.t("integration:Downloads")} help={i18next.t("integration:Downloads help")}>
                   <div className="flex flex-wrap gap-2">
                     {bundle.manifest.downloads.map((path: string) => (
@@ -407,6 +562,11 @@ function InstallDialog({item, organizationName, installed, onClose}: {
               {item.type === "theme" ? (
                 <FieldRow label={i18next.t("general:Application")} required help={i18next.t("integration:Theme application help")}>
                   <SelectField value={application} onChange={setApplication} options={applicationOptions} />
+                  {replacedTheme ? (
+                    <p className="text-xs text-amber-600 dark:text-amber-500">
+                      {i18next.t("integration:Theme replaces").replace("{name}", replacedTheme.displayName || replacedTheme.name)}
+                    </p>
+                  ) : null}
                 </FieldRow>
               ) : null}
             </div>
@@ -425,6 +585,42 @@ function InstallDialog({item, organizationName, installed, onClose}: {
       </DialogContent>
     </Dialog>
   );
+}
+
+function isHttpUrl(value: string): boolean {
+  if (/[\s"'<>`]/.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.host !== "";
+  } catch {
+    return false;
+  }
+}
+
+function getNameConflictText(conflict: string, name: string): string {
+  switch (conflict) {
+  case "invalid":
+    return i18next.t("integration:Name format error");
+  case "integration":
+    return i18next.t("integration:Integration name taken").replace("{name}", name);
+  case "application":
+    return i18next.t("integration:Application name taken").replace("{name}", name);
+  case "provider":
+    return i18next.t("integration:Provider name taken").replace("{name}", name);
+  default:
+    return "";
+  }
+}
+
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 /** The sign-in page of the chosen application with the theme applied, live, in a frame of its own. */

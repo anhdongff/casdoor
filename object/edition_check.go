@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 
 	"github.com/casdoor/casdoor/edition"
-	"github.com/casdoor/casdoor/gm"
+	"github.com/casdoor/casdoor/ee/gm"
 	"github.com/casdoor/casdoor/util"
 )
 
@@ -31,6 +31,19 @@ func CheckApplicationEdition(application *Application) error {
 	}
 	if application.TokenSigningMethod == gm.Alg {
 		if err := edition.Require(edition.Enterprise, edition.FeatureGuomi); err != nil {
+			return err
+		}
+	}
+	if application.IsCertLoginEnabled() {
+		if err := edition.Require(edition.Enterprise, edition.FeatureCertLogin); err != nil {
+			return err
+		}
+	}
+	if err := CheckProvisioningConfig(application); err != nil {
+		return err
+	}
+	if application.FormFill != nil && application.FormFill.Enabled {
+		if err := edition.Require(edition.Enterprise, edition.FeatureFormFill); err != nil {
 			return err
 		}
 	}
@@ -68,6 +81,9 @@ func CheckOrganizationEdition(organization *Organization) error {
 	if !organization.SecurityPolicy.isEmpty() {
 		return edition.Require(edition.Commercial, edition.FeatureSecurityPolicy)
 	}
+	if organization.IsTrusted {
+		return edition.Require(edition.Commercial, edition.FeatureTrustedOrg)
+	}
 	return nil
 }
 
@@ -97,11 +113,25 @@ func checkOrganizationEnterpriseEdition(organization *Organization) error {
 	if policy.RecordConsents {
 		return edition.Require(edition.Enterprise, edition.FeatureConsentLog)
 	}
+	if len(policy.DelegatedAdmins) > 0 {
+		return edition.Require(edition.Enterprise, edition.FeatureDelegatedAdmin)
+	}
+	if policy.CryptoPolicy != "" {
+		return edition.Require(edition.Enterprise, edition.FeatureCryptoPolicy)
+	}
+	if policy.CertLogin.IsEnabled() {
+		return edition.Require(edition.Enterprise, edition.FeatureCertLogin)
+	}
 	return nil
 }
 
-// CheckCertEdition refuses SM2 certs without an enterprise edition license
+// CheckCertEdition refuses SM2 certs and the certs with the key in an HSM without an enterprise edition license
 func CheckCertEdition(cert *Cert) error {
+	if cert != nil && cert.IsHsmKey() {
+		if err := edition.Require(edition.Enterprise, edition.FeatureHsm); err != nil {
+			return err
+		}
+	}
 	if cert != nil && cert.CryptoAlgorithm == gm.Alg {
 		return edition.Require(edition.Enterprise, edition.FeatureGuomi)
 	}

@@ -21,7 +21,7 @@ import (
 	"github.com/xorm-io/core"
 )
 
-// Integration is an app integration, provider template, theme or action installed from the Marketplace.
+// Integration is an app integration, provider template, theme or action installed from the Marketplace or a file.
 type Integration struct {
 	Owner       string `xorm:"varchar(100) notnull pk" json:"owner"`
 	Name        string `xorm:"varchar(100) notnull pk" json:"name"`
@@ -34,6 +34,8 @@ type Integration struct {
 	Version       string            `xorm:"varchar(100)" json:"version"`
 	Logo          string            `xorm:"varchar(500)" json:"logo"`
 	Variables     map[string]string `xorm:"mediumtext" json:"variables"`
+	// "file" when a global admin installed it from its bundle.json instead of the Marketplace
+	Source string `xorm:"varchar(100)" json:"source"`
 
 	// the application it created (app) or changed (theme), and the provider it created (provider)
 	Application string `xorm:"varchar(100)" json:"application"`
@@ -42,9 +44,13 @@ type Integration struct {
 	// the theme fields of the application before a theme was installed, restored on uninstall
 	Backup string `xorm:"mediumtext" json:"backup"`
 	Bundle string `xorm:"mediumtext" json:"bundle"`
-	// the WebAssembly module of an action, base64 encoded, and its kind
+	// the WebAssembly module of an action and its kind
+	Wasm []byte `xorm:"wasm longblob" json:"-"`
+	Kind string `xorm:"varchar(50)" json:"kind"`
+	// the script an action of kind idp runs on the sign-in page instead of going to an authorization page
+	Script string `xorm:"mediumtext" json:"-"`
+	// the module of an action installed before it was kept as bytes, base64 encoded
 	Module string `xorm:"mediumtext" json:"-"`
-	Kind   string `xorm:"varchar(50)" json:"kind"`
 	// the license the module was downloaded with, for a paid integration
 	LicenseId string `xorm:"varchar(100)" json:"licenseId"`
 }
@@ -60,7 +66,7 @@ func GetIntegrationCount(owner, field, value string) (int64, error) {
 
 func GetIntegrations(owner string) ([]*Integration, error) {
 	integrations := []*Integration{}
-	err := ormer.Engine.Desc("created_time").Omit("module").Find(&integrations, &Integration{Owner: owner})
+	err := ormer.Engine.Desc("created_time").Omit("wasm", "module").Find(&integrations, &Integration{Owner: owner})
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +76,7 @@ func GetIntegrations(owner string) ([]*Integration, error) {
 func GetPaginationIntegrations(owner string, offset, limit int, field, value, sortField, sortOrder string) ([]*Integration, error) {
 	integrations := []*Integration{}
 	session := GetSession(owner, offset, limit, field, value, sortField, sortOrder)
-	err := session.Omit("module").Find(&integrations, &Integration{Owner: owner})
+	err := session.Omit("wasm", "module").Find(&integrations, &Integration{Owner: owner})
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +107,42 @@ func GetIntegration(id string) (*Integration, error) {
 		return nil, err
 	}
 	return getIntegration(owner, name)
+}
+
+// GetIntegrationNameConflict returns what already has the name an integration of the type would be installed with:
+// "invalid", "integration", "application" or "provider", or "" when the name can be used.
+func GetIntegrationNameConflict(owner string, name string, integrationType string) (string, error) {
+	if !installNameRegex.MatchString(name) {
+		return "invalid", nil
+	}
+
+	integration, err := getIntegration(owner, name)
+	if err != nil {
+		return "", err
+	}
+	if integration != nil {
+		return "integration", nil
+	}
+
+	switch integrationType {
+	case "app":
+		application, err := getApplication("admin", name)
+		if err != nil {
+			return "", err
+		}
+		if application != nil {
+			return "application", nil
+		}
+	case "provider", "action":
+		existed, err := ormer.Engine.Exist(&Provider{Name: name})
+		if err != nil {
+			return "", err
+		}
+		if existed {
+			return "provider", nil
+		}
+	}
+	return "", nil
 }
 
 func addIntegration(integration *Integration) (bool, error) {

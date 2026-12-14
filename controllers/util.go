@@ -62,7 +62,14 @@ func (c *ApiController) ResponseErrorWithCode(code string, error string, data ..
 		return
 	}
 
-	resp := &Response{Status: "error", Code: code, Msg: error}
+	if code == "" {
+		code = i18n.GetErrorCode(c.GetAcceptLanguage(), error)
+	}
+	if code == object.SigninReasonUserNotFound && conf.GetConfigBool("enableErrorMask") {
+		code = object.SigninReasonWrongPassword
+	}
+
+	resp := &Response{Status: "error", Code: code, Msg: util.GetReadableError(error)}
 	c.ResponseJsonData(resp, data...)
 }
 
@@ -301,7 +308,7 @@ func (c *ApiController) checkKeyPermission(oldKey, key *object.Key) bool {
 		return true
 	}
 
-	user := c.getCurrentUser()
+	user := c.GetCurrentUser()
 	if user == nil {
 		c.ResponseError(c.T("auth:Unauthorized operation"))
 		return false
@@ -389,7 +396,12 @@ func (c *ApiController) GetProviderFromContext(category string) (*object.Provide
 		return nil, fmt.Errorf(c.T("util:No application is found for userId: %s"), userId)
 	}
 
-	provider, err := application.GetProviderByCategory(category)
+	var provider *object.Provider
+	if category == "Storage" {
+		provider, err = application.GetStorageProvider()
+	} else {
+		provider, err = application.GetProviderByCategory(category)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +452,7 @@ func checkQuotaForUser() error {
 		return nil
 	}
 
-	count, err := object.GetUserCount("", "", "", "")
+	count, err := object.GetUserCount("", "", "", "", "")
 	if err != nil {
 		return err
 	}
