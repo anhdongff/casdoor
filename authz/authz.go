@@ -254,6 +254,26 @@ func IsAllowed(subOwner string, subName string, method string, urlPath string, o
 		}
 	}
 
+	if urlPath == "/api/update-users-tag" {
+		if method != "POST" {
+			return false, nil
+		}
+
+		if subOwner == "app" {
+			appUser, err := object.GetAppUser(util.GetId(subOwner, subName))
+			if err != nil {
+				return false, err
+			}
+			return appUser != nil && appUser.IsGlobalAdmin(), nil
+		}
+
+		user, err := object.GetUser(util.GetId(subOwner, subName))
+		if err != nil {
+			return false, err
+		}
+		return user != nil && !user.IsDeleted && user.IsGlobalAdmin(), nil
+	}
+
 	if subOwner == "app" {
 		// An application credential is an admin of its own organization only, and a
 		// global admin only when the application belongs to the built-in organization.

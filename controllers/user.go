@@ -30,6 +30,12 @@ import (
 	"github.com/xorm-io/builder"
 )
 
+type UpdateUsersTagRequest struct {
+	AddedTags   []string `json:"addedTags"`
+	RemovedTags []string `json:"removedTags"`
+	UserIds     []string `json:"userIds"`
+}
+
 // GetGlobalUsers
 // @Title GetGlobalUsers
 // @Tag User API
@@ -514,6 +520,34 @@ func (c *ApiController) UpdateUser() {
 			c.ResponseError(err.Error())
 			return
 		}
+	}
+
+	c.Data["json"] = WrapActionResponse(affected)
+	c.ServeJSON()
+}
+
+// UpdateUsersTag
+// @Title UpdateUsersTag
+// @Tag User API
+// @Description update tags for multiple users
+// @Param   body    body   controllers.UpdateUsersTagRequest  true        "The tags to add and remove and the user IDs to update"
+// @Success 200 {object} controllers.Response The Response object
+// @router /update-users-tag [post]
+func (c *ApiController) UpdateUsersTag() {
+	if !c.RequireGlobalAdmin() {
+		return
+	}
+
+	var request UpdateUsersTagRequest
+	if err := json.Unmarshal(c.Ctx.Input.RequestBody, &request); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	affected, err := object.UpdateUsersTag(request.UserIds, request.AddedTags, request.RemovedTags)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
 	}
 
 	c.Data["json"] = WrapActionResponse(affected)

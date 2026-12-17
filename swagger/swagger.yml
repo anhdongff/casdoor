@@ -4261,6 +4261,24 @@ paths:
           description: The Response object
           schema:
             $ref: '#/definitions/controllers.Response'
+  /api/update-users-tag:
+    post:
+      tags:
+      - User API
+      description: update tags for multiple users
+      operationId: ApiController.UpdateUsersTag
+      parameters:
+      - in: body
+        name: body
+        description: The tags to add and remove and the user IDs to update
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.UpdateUsersTagRequest'
+      responses:
+        "200":
+          description: The Response object
+          schema:
+            $ref: '#/definitions/controllers.Response'
   /api/update-webhook:
     post:
       tags:
@@ -4539,6 +4557,22 @@ definitions:
         type: string
       title:
         type: string
+  controllers.UpdateUsersTagRequest:
+    title: UpdateUsersTagRequest
+    type: object
+    properties:
+      addedTags:
+        type: array
+        items:
+          type: string
+      removedTags:
+        type: array
+        items:
+          type: string
+      userIds:
+        type: array
+        items:
+          type: string
   controllers.LaravelResponse:
     title: LaravelResponse
     type: object

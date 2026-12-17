@@ -13,6 +13,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {Button} from "@/components/ui/button";
+import {Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle} from "@/components/ui/dialog";
+import {Input} from "@/components/ui/input";
+import {Label} from "@/components/ui/label";
 import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from "@/components/ui/select";
 import {Switch} from "@/components/ui/switch";
 import {CrudListPage} from "@/components/crud/CrudListPage";
@@ -27,6 +31,10 @@ import * as Setting from "@/lib/setting";
 import {canDelegated, isDelegatedAdmin} from "@/ee/lib/delegated-admin";
 import {newUser} from "@/pages/defaults";
 import {cn} from "@/lib/utils";
+
+function parseTags(value: string) {
+  return [...new Set(value.split(",").map((tag) => tag.trim()).filter(Boolean))];
+}
 
 /**
  * Also embedded by the group tree page, which scopes the list to the selected
@@ -56,7 +64,13 @@ export default function UserListPage({
   const [status, setStatus] = React.useState("");
   const [forbidding, setForbidding] = React.useState<any>(null);
   const [saving, setSaving] = React.useState(false);
+  const [editingTags, setEditingTags] = React.useState(false);
+  const [tagTargets, setTagTargets] = React.useState<any[]>([]);
+  const [tagsToAdd, setTagsToAdd] = React.useState("");
+  const [tagsToRemove, setTagsToRemove] = React.useState("");
+  const [savingTags, setSavingTags] = React.useState(false);
   const refreshRef = React.useRef<() => void>(() => {});
+  const clearTagSelectionRef = React.useRef<() => void>(() => {});
 
   React.useEffect(() => {
     if (!organizationName) {
@@ -90,6 +104,44 @@ export default function UserListPage({
       Setting.showMessage("error", `${i18next.t("general:Failed to connect to server")}: ${error}`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveTags = async() => {
+    const addedTags = parseTags(tagsToAdd);
+    const removedTags = parseTags(tagsToRemove);
+    const userIds = tagTargets
+      .map((user) =>
+        typeof user.id === "string" && user.id.trim() !== ""
+          ? user.id
+          : user.owner && user.name
+            ? `${user.owner}/${user.name}`
+            : "",
+      )
+      .filter((id): id is string => id !== "");
+
+    if (userIds.length === 0 || (addedTags.length === 0 && removedTags.length === 0)) {
+      return;
+    }
+
+    setSavingTags(true);
+    try {
+      const res = await UserBackend.updateUsersTag(userIds, addedTags, removedTags);
+      if (res.status === "ok" && res.data === "Affected") {
+        Setting.showMessage("success", i18next.t("general:Successfully saved"));
+        setEditingTags(false);
+        setTagTargets([]);
+        setTagsToAdd("");
+        setTagsToRemove("");
+        clearTagSelectionRef.current();
+        refreshRef.current();
+      } else {
+        Setting.showMessage("error", `${i18next.t("general:Failed to save")}${res.msg ? `: ${res.msg}` : ""}`);
+      }
+    } catch (error) {
+      Setting.showMessage("error", `${i18next.t("general:Failed to connect to server")}: ${error}`);
+    } finally {
+      setSavingTags(false);
     }
   };
 
@@ -309,6 +361,53 @@ export default function UserListPage({
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
+            <Dialog
+              open={editingTags}
+              onOpenChange={(open) => {
+                if (!open && !savingTags) {
+                  setEditingTags(false);
+                }
+              }}
+            >
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>{i18next.t("user:Edit tags")}</DialogTitle>
+                  <DialogDescription>{i18next.t("user:Enter tags separated by commas")}</DialogDescription>
+                </DialogHeader>
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="user-tags-to-add">{i18next.t("user:Tags to add")}</Label>
+                    <Input
+                      id="user-tags-to-add"
+                      value={tagsToAdd}
+                      onChange={(e) => setTagsToAdd(e.target.value)}
+                      placeholder="tag1, tag2"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="user-tags-to-remove">{i18next.t("user:Tags to remove")}</Label>
+                    <Input
+                      id="user-tags-to-remove"
+                      value={tagsToRemove}
+                      onChange={(e) => setTagsToRemove(e.target.value)}
+                      placeholder="tag1, tag2"
+                    />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" disabled={savingTags} onClick={() => setEditingTags(false)}>
+                    {i18next.t("general:Cancel")}
+                  </Button>
+                  <Button
+                    loading={savingTags}
+                    disabled={savingTags || (parseTags(tagsToAdd).length === 0 && parseTags(tagsToRemove).length === 0)}
+                    onClick={saveTags}
+                  >
+                    {i18next.t("general:Save")}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </>
         );
       }}
@@ -332,6 +431,23 @@ export default function UserListPage({
       deleteDisabled={isProtected}
       editUrl={(r) => `/users/${r.owner}/${r.name}`}
       remove={canManageUsers ? (r) => UserBackend.deleteUser(r) : undefined}
+      selectionActions={account?.owner === "built-in" && !delegated
+        ? (records, {clearSelection}) => (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setTagTargets(records);
+              setTagsToAdd("");
+              setTagsToRemove("");
+              clearTagSelectionRef.current = clearSelection;
+              setEditingTags(true);
+            }}
+          >
+            {i18next.t("user:Edit tags")}
+          </Button>
+        )
+        : undefined}
       rowActions={(record, _index, {refresh}) => [
         record.pendingApproval && canManageUsers
           ? {

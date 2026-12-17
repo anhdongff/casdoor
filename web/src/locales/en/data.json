@@ -3006,7 +3006,11 @@
     "This turns on \"Has privilege consent\" for the built-in organization. Every user you add to built-in will be able to manage this whole Casdoor.": "This turns on \"Has privilege consent\" for the built-in organization. Every user you add to built-in will be able to manage this whole Casdoor.",
     "Allow adding users to built-in": "Allow adding users to built-in",
     "Tags": "Tags",
-    "Tags - Tooltip": "Tags of the user, will be fill with organization tags if empty when creating a new user"
+    "Tags - Tooltip": "Tags of the user, will be fill with organization tags if empty when creating a new user",
+    "Edit tags": "Edit tags",
+    "Tags to add": "Tags to add",
+    "Tags to remove": "Tags to remove",
+    "Enter tags separated by commas": "Enter tags separated by commas"
   },
   "verification": {
     "Is used": "Is used",

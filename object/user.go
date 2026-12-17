@@ -1015,6 +1015,65 @@ func FilterUserSelfColumns(columns []string) []string {
 	return res
 }
 
+func UpdateUsersTag(userIds []string, addedTags []string, removedTags []string) (bool, error) {
+	userIds = trimNonEmptyStrings(userIds)
+	addedTags = trimNonEmptyStrings(addedTags)
+	removedTags = trimNonEmptyStrings(removedTags)
+
+	if len(userIds) == 0 {
+		return false, fmt.Errorf("userIds must not be empty")
+	}
+	if len(addedTags) == 0 && len(removedTags) == 0 {
+		return true, nil
+	}
+
+	tableName := ormer.Engine.Quote(ormer.Engine.TableName(new(User), true))
+	query := fmt.Sprintf(`
+UPDATE %s AS u
+SET tag = COALESCE((
+	SELECT string_agg(tag, ',' ORDER BY tag_order)
+	FROM (
+		SELECT tag, MIN(tag_order) AS tag_order
+		FROM (
+			SELECT btrim(existing_tag) AS tag, ordinality AS tag_order
+			FROM unnest(string_to_array(COALESCE(u.tag, ''), ',')) WITH ORDINALITY AS existing_tags(existing_tag, ordinality)
+			UNION ALL
+			SELECT btrim(added_tag), 9223372036854775807 / 2 + ordinality
+			FROM unnest(string_to_array(?, ',')) WITH ORDINALITY AS added_tags(added_tag, ordinality)
+		) AS all_tags
+		WHERE tag <> '' AND NOT (tag = ANY(string_to_array(?, ',')))
+		GROUP BY tag
+	) AS deduplicated_tags
+), ''),
+	updated_time = ?
+WHERE u.id = ANY(string_to_array(?, ','))
+	OR (u.owner || '/' || u.name) = ANY(string_to_array(?, ','))`, tableName)
+
+	ids := strings.Join(userIds, ",")
+	result, err := ormer.Engine.Exec(query, strings.Join(addedTags, ","), strings.Join(removedTags, ","), util.GetCurrentTime(), ids, ids)
+	if err != nil {
+		return false, err
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+
+	return affected > 0, nil
+}
+
+func trimNonEmptyStrings(values []string) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			result = append(result, value)
+		}
+	}
+	return result
+}
+
 func UpdateUser(id string, user *User, columns []string, isAdmin bool) (bool, error) {
 	var err error
 	owner, name := util.GetOwnerAndNameFromIdNoCheck(id)

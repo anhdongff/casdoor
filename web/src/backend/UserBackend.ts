@@ -58,6 +58,18 @@ export function updateUser(owner, name, user, columns: string[] = []) {
   }).then(res => res.json());
 }
 
+export function updateUsersTag(userIds: string[], addedTags: string[], removedTags: string[]) {
+  return fetch(`${Setting.ServerUrl}/api/update-users-tag`, {
+    method: "POST",
+    credentials: "include",
+    body: JSON.stringify({addedTags, removedTags, userIds}),
+    headers: {
+      "Content-Type": "application/json",
+      "Accept-Language": Setting.getAcceptLanguage(),
+    },
+  }).then(res => res.json());
+}
+
 export function addUser(user) {
   const newUser = Setting.deepCopy(user);
   return fetch(`${Setting.ServerUrl}/api/add-user`, {

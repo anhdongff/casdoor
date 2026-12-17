@@ -2890,7 +2890,11 @@
     "Zip code": "Mã bưu điện",
     "input password": "Nhập mật khẩu",
     "Tags": "Thẻ",
-    "Tags - Tooltip": "Các thẻ của người dùng, sẽ được điền bằng các thẻ của tổ chức nếu bị bỏ trống khi tạo người dùng mới"
+    "Tags - Tooltip": "Các thẻ của người dùng, sẽ được điền bằng các thẻ của tổ chức nếu bị bỏ trống khi tạo người dùng mới",
+    "Edit tags": "Sửa thẻ",
+    "Tags to add": "Thẻ cần thêm",
+    "Tags to remove": "Thẻ cần xóa",
+    "Enter tags separated by commas": "Nhập nhiều thẻ, phân cách bằng dấu phẩy"
   },
   "verification": {
     "Is used": "Đã được sử dụng",

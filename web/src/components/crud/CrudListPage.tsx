@@ -38,6 +38,11 @@ export interface CrudListPageProps<T extends Record<string, any>> {
   addButtonLabel?: React.ReactNode;
   /** extra buttons next to Refresh/Add; a function form gets `refresh` to re-fetch the list */
   toolbar?: React.ReactNode | ((ctx: {refresh: () => void; setQuery: (patch: Partial<TableQuery>) => void}) => React.ReactNode);
+  /** custom actions for selected rows; consumers define the actions and their behavior */
+  selectionActions?: (
+    records: T[],
+    ctx: {refresh: () => void; clearSelection: () => void},
+  ) => React.ReactNode;
   rowKey?: (row: T, index: number) => string;
   initialQuery?: Partial<TableQuery>;
   /**
@@ -94,6 +99,7 @@ export function CrudListPage<T extends Record<string, any>>({
   rowKey,
   initialQuery,
   rowActions,
+  selectionActions,
   formType,
   formItems: formItemsProp,
   showActionColumn = true,
@@ -116,6 +122,12 @@ export function CrudListPage<T extends Record<string, any>>({
 
   // the selection is of rows, and a page change or a re-fetch replaces them
   React.useEffect(() => setSelected(new Set()), [query.page, query.pageSize, query.searchText, query.searchedColumn, rows]);
+
+  const selectedRecords = React.useMemo(
+    () => (rows ?? []).filter((row, index) => selected.has(keyOf(row, index))),
+    [rows, selected, keyOf],
+  );
+  const clearSelection = React.useCallback(() => setSelected(new Set()), []);
 
   const handleAdd = async() => {
     if (!newRecord) {
@@ -224,9 +236,7 @@ export function CrudListPage<T extends Record<string, any>>({
     setDeletingMany(false);
   };
 
-  // a read-only viewer has nothing to do with a selection, and neither does a
-  // list that cannot delete
-  const selectable = Boolean(remove) && !readOnly && showActionColumn;
+  const selectable = Boolean(remove || selectionActions) && !readOnly && showActionColumn;
 
   const visibility = useColumnVisibility(allColumns, tableId ?? location.pathname);
   const shownColumns = React.useMemo(
@@ -274,15 +284,22 @@ export function CrudListPage<T extends Record<string, any>>({
               selected,
               onChange: setSelected,
               actions: (
-                <ConfirmButton
-                  variant="destructive"
-                  size="sm"
-                  loading={deletingMany}
-                  description={`${selected.size}`}
-                  onConfirm={deleteSelected}
-                >
-                  {i18next.t("general:Delete")}
-                </ConfirmButton>
+                <>
+                  {remove ? (
+                    <ConfirmButton
+                      variant="destructive"
+                      size="sm"
+                      loading={deletingMany}
+                      description={`${selected.size}`}
+                      onConfirm={deleteSelected}
+                    >
+                      {i18next.t("general:Delete")}
+                    </ConfirmButton>
+                  ) : null}
+                  {selectedRecords.length > 0
+                    ? selectionActions?.(selectedRecords, {refresh, clearSelection})
+                    : null}
+                </>
               ),
             }
             : undefined
