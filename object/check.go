@@ -675,6 +675,16 @@ func CheckApiPermission(userId string, organization string, path string, method 
 }
 
 func IsUserOfApplication(user *User, application *Application) (bool, error) {
+	accessTags := []string{}
+	for _, tag := range application.Tags {
+		if tag != "dcr" && tag != cimdTag {
+			accessTags = append(accessTags, tag)
+		}
+	}
+	if len(accessTags) > 0 && !util.HasTagInSlice(accessTags, user.Tag) {
+		return false, nil
+	}
+
 	if user.IsGlobalAdmin() || user.Owner == application.Organization || application.IsShared || application.IsExternalUser(user) {
 		return true, nil
 	}
