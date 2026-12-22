@@ -94,6 +94,7 @@
     "Email already exists": "Email đã tồn tại",
     "SecondaryEmail already exists": "Email phụ đã tồn tại",
     "SecondaryEmail cannot be the same as the primary email": "Email phụ không thể giống với email chính",
+    "User ID already exists": "ID người dùng đã tồn tại",
     "Email cannot be empty": "Email không thể để trống",
     "Email is invalid": "Địa chỉ email không hợp lệ",
     "Empty username.": "Tên đăng nhập trống.",

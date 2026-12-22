@@ -961,6 +961,11 @@ func CheckUsernameWithEmail(username string, lang string) string {
 }
 
 func CheckUpdateUser(oldUser, user *User, lang string) string {
+	if oldUser.Id != user.Id {
+		if HasUserByFieldGlobal("id", user.Id) {
+			return i18n.Translate(lang, "check:User ID already exists")
+		}
+	}
 	if oldUser.Name != user.Name {
 		organizationName := oldUser.Owner
 		if organizationName == "" {
