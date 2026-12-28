@@ -530,6 +530,8 @@ func InitAPI() {
 	web.Router("/api/update-ldap", &controllers.ApiController{}, "POST:UpdateLdap")
 	web.Router("/api/delete-ldap", &controllers.ApiController{}, "POST:DeleteLdap")
 	web.Router("/api/sync-ldap-users", &controllers.ApiController{}, "POST:SyncLdapUsers")
+	web.Router("/api/lock-zimbra-account", &controllers.ApiController{}, "POST:LockZimbraAccount")
+	web.Router("/api/create-zimbra-account", &controllers.ApiController{}, "POST:CreateZimbraAccount")
 
 	web.Router("/api/login/oauth/access_token", &controllers.ApiController{}, "POST:GetOAuthToken")
 	web.Router("/api/login/oauth/refresh_token", &controllers.ApiController{}, "POST:RefreshToken")

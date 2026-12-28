@@ -157,6 +157,9 @@ func UpdateLdap(ldap *Ldap) (bool, error) {
 	} else if l == nil {
 		return false, nil
 	}
+	if l.Host != ldap.Host || l.EnableSsl != ldap.EnableSsl || l.AllowSelfSignedCert != ldap.AllowSelfSignedCert {
+		ClearZimbraSession(ldap.Id)
+	}
 
 	if ldap.Password == "***" {
 		ldap.Password = l.Password

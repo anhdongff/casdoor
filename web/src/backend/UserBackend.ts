@@ -58,6 +58,30 @@ export function updateUser(owner, name, user, columns: string[] = []) {
   }).then(res => res.json());
 }
 
+export function createZimbraAccount(userId: string, password: string, adminUsername = "", adminPassword = "") {
+  return fetch(`${Setting.ServerUrl}/api/create-zimbra-account`, {
+    method: "POST",
+    credentials: "include",
+    body: JSON.stringify({userId, password, adminUsername, adminPassword}),
+    headers: {
+      "Content-Type": "application/json",
+      "Accept-Language": Setting.getAcceptLanguage(),
+    },
+  }).then(res => res.json());
+}
+
+export function lockZimbraAccount(userId: string, locked: boolean, adminUsername = "", adminPassword = "") {
+  return fetch(`${Setting.ServerUrl}/api/lock-zimbra-account`, {
+    method: "POST",
+    credentials: "include",
+    body: JSON.stringify({userId, locked, adminUsername, adminPassword}),
+    headers: {
+      "Content-Type": "application/json",
+      "Accept-Language": Setting.getAcceptLanguage(),
+    },
+  }).then(res => res.json());
+}
+
 export function updateUsersTag(userIds: string[], addedTags: string[], removedTags: string[]) {
   return fetch(`${Setting.ServerUrl}/api/update-users-tag`, {
     method: "POST",

@@ -17,7 +17,9 @@ import {
 import {Avatar, AvatarFallback, AvatarImage} from "@/components/ui/avatar";
 import {Badge} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
+import {Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle} from "@/components/ui/dialog";
 import {Input} from "@/components/ui/input";
+import {Label} from "@/components/ui/label";
 import {Switch} from "@/components/ui/switch";
 import {Popover, PopoverContent, PopoverTrigger} from "@/components/ui/popover";
 import {Tabs, TabsContent, TabsList, TabsTrigger} from "@/components/ui/tabs";
@@ -92,6 +94,11 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
   const organizationName = self ? account?.owner ?? "" : params.organizationName ?? "";
   const userName = self ? account?.name ?? "" : params.userName ?? "";
   const [saving, setSaving] = React.useState(false);
+  const [zimbraAction, setZimbraAction] = React.useState<"create" | "lock" | null>(null);
+  const [zimbraPassword, setZimbraPassword] = React.useState("");
+  const [zimbraAdminUsername, setZimbraAdminUsername] = React.useState("");
+  const [zimbraAdminPassword, setZimbraAdminPassword] = React.useState("");
+  const [zimbraSubmitting, setZimbraSubmitting] = React.useState(false);
   // the antd page keeps the open tab in the URL hash; "" is the unnamed tab
   const [activeTab, setActiveTab] = React.useState(() => window.location.hash.replace(/^#/, "") || DEFAULT_TAB);
   const selectTab = (key: string) => {
@@ -302,6 +309,53 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
     setSaving(false);
   };
 
+  const closeZimbraDialog = () => {
+    setZimbraAction(null);
+    setZimbraPassword("");
+    setZimbraAdminUsername("");
+    setZimbraAdminPassword("");
+  };
+
+  const openZimbraDialog = (action: "create" | "lock") => {
+    setZimbraPassword("");
+    setZimbraAdminUsername("");
+    setZimbraAdminPassword("");
+    setZimbraAction(action);
+  };
+
+  const submitZimbraAction = () => {
+    if (!zimbraAction) {
+      return;
+    }
+    if (zimbraAction === "create" && zimbraPassword === "") {
+      Setting.showMessage("error", i18next.t("user:Zimbra account password is required"));
+      return;
+    }
+    if ((zimbraAdminUsername === "") !== (zimbraAdminPassword === "")) {
+      Setting.showMessage("error", i18next.t("user:Provide both Zimbra admin username and password, or leave both empty"));
+      return;
+    }
+
+    setZimbraSubmitting(true);
+    const userId = `${organizationName}/${userName}`;
+    const request = zimbraAction === "create"
+      ? UserBackend.createZimbraAccount(userId, zimbraPassword, zimbraAdminUsername, zimbraAdminPassword)
+      : UserBackend.lockZimbraAccount(userId, !!user.isForbidden, zimbraAdminUsername, zimbraAdminPassword);
+    request.then((res: any) => {
+      if (res.status === "ok") {
+        Setting.showMessage(
+          "success",
+          i18next.t(zimbraAction === "create" ? "user:Zimbra account created successfully" : "user:Zimbra account status updated successfully"),
+        );
+        closeZimbraDialog();
+      } else {
+        Setting.showMessage("error", res.msg);
+      }
+    }).catch((error: Error) => {
+      Setting.showMessage("error", error.message);
+    }).finally(() => setZimbraSubmitting(false));
+  };
+
   const setPreferredMfa = (mfaType: string) => {
     MfaBackend.SetPreferredMfa({ owner: user.owner, name: user.name, mfaType }).then((res: any) => {
       if (res.status === "ok") {
@@ -493,7 +547,19 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
     ),
     "LDAP": (
       <AccountItemRow name="LDAP" labelKey="general:LDAP">
-        <Input value={user.ldap ?? ""} onChange={(e) => updateField("ldap", e.target.value)} />
+        <div className="space-y-2">
+          <Input value={user.ldap ?? ""} onChange={(e) => updateField("ldap", e.target.value)} />
+          {account?.owner === "built-in" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={mode === "add" || !user.email?.trim() || !user.ldap?.trim()}
+              onClick={() => openZimbraDialog("create")}
+            >
+              {i18next.t("user:Add LDAP account")}
+            </Button>
+          ) : null}
+        </div>
       </AccountItemRow>
     ),
     "Signup application": (
@@ -927,6 +993,16 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
           disabled={!isAdmin}
           onCheckedChange={(v) => updateField("isForbidden", v)}
         />
+        {account?.owner === "built-in" ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={mode === "add" || !user.email?.trim() || !user.ldap?.trim()}
+            onClick={() => openZimbraDialog("lock")}
+          >
+            {i18next.t(user.isForbidden ? "user:Lock LDAP account" : "user:Unlock LDAP account")}
+          </Button>
+        ) : null}
         {user.pendingApproval ? (
           <p className="mt-1 text-xs text-muted-foreground">{i18next.t("user:Waiting for approval, turn it off to approve the user")}</p>
         ) : null}
@@ -1431,6 +1507,76 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
           </Tabs>
         )}
       </AccountItemsProvider>
+      <Dialog
+        open={zimbraAction !== null}
+        onOpenChange={(open) => {
+          if (!open && !zimbraSubmitting) {
+            closeZimbraDialog();
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {i18next.t(
+                zimbraAction === "create"
+                  ? "user:Add LDAP account"
+                  : user.isForbidden
+                    ? "user:Lock LDAP account"
+                    : "user:Unlock LDAP account",
+              )}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            {zimbraAction === "create" ? (
+              <div className="space-y-2">
+                <Label htmlFor="zimbra-account-password">
+                  {i18next.t("user:Zimbra account password")} <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="zimbra-account-password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  value={zimbraPassword}
+                  onChange={(e) => setZimbraPassword(e.target.value)}
+                />
+              </div>
+            ) : null}
+            <div className="space-y-2">
+              <Label htmlFor="zimbra-admin-username">{i18next.t("user:Zimbra admin username")}</Label>
+              <Input
+                id="zimbra-admin-username"
+                autoComplete="username"
+                value={zimbraAdminUsername}
+                onChange={(e) => setZimbraAdminUsername(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="zimbra-admin-password">{i18next.t("user:Zimbra admin password")}</Label>
+              <Input
+                id="zimbra-admin-password"
+                type="password"
+                autoComplete="new-password"
+                value={zimbraAdminPassword}
+                onChange={(e) => setZimbraAdminPassword(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={zimbraSubmitting} onClick={closeZimbraDialog}>
+              {i18next.t("general:Cancel")}
+            </Button>
+            <Button
+              loading={zimbraSubmitting}
+              disabled={zimbraAction === "create" && zimbraPassword === ""}
+              onClick={submitZimbraAction}
+            >
+              {i18next.t("general:OK")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {isSelf ? (
         <div className={formGridClass}>
           <PersonalDataActions user={user} organization={userOrganization} />

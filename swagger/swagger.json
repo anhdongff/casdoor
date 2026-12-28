@@ -1202,6 +1202,34 @@
                 }
             }
         },
+        "/api/create-zimbra-account": {
+            "post": {
+                "tags": [
+                    "Account API"
+                ],
+                "description": "Create a Zimbra account for a user. Only built-in organization admins can call this API.",
+                "operationId": "ApiController.CreateZimbraAccount",
+                "parameters": [
+                    {
+                        "in": "body",
+                        "name": "body",
+                        "description": "The user, Zimbra password, and optional Zimbra admin credentials",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.CreateZimbraAccountRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The Response object",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/api/delete-adapter": {
             "post": {
                 "tags": [
@@ -4689,6 +4717,34 @@
                 }
             }
         },
+        "/api/lock-zimbra-account": {
+            "post": {
+                "tags": [
+                    "Account API"
+                ],
+                "description": "Lock or activate a Zimbra account. Only built-in organization admins can call this API.",
+                "operationId": "ApiController.LockZimbraAccount",
+                "parameters": [
+                    {
+                        "in": "body",
+                        "name": "body",
+                        "description": "The user, lock state, and optional Zimbra admin credentials",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.LockZimbraAccountRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The Response object",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/api/login": {
             "post": {
                 "tags": [
@@ -6949,6 +7005,24 @@
             "title": "AuthForm",
             "type": "object"
         },
+        "controllers.CreateZimbraAccountRequest": {
+            "title": "CreateZimbraAccountRequest",
+            "type": "object",
+            "properties": {
+                "adminPassword": {
+                    "type": "string"
+                },
+                "adminUsername": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "userId": {
+                    "type": "string"
+                }
+            }
+        },
         "controllers.EmailForm": {
             "title": "EmailForm",
             "type": "object",
@@ -7057,6 +7131,24 @@
                     "items": {
                         "$ref": "#/definitions/object.LdapUser"
                     }
+                }
+            }
+        },
+        "controllers.LockZimbraAccountRequest": {
+            "title": "LockZimbraAccountRequest",
+            "type": "object",
+            "properties": {
+                "adminPassword": {
+                    "type": "string"
+                },
+                "adminUsername": {
+                    "type": "string"
+                },
+                "locked": {
+                    "type": "boolean"
+                },
+                "userId": {
+                    "type": "string"
                 }
             }
         },
