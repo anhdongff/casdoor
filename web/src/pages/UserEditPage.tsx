@@ -547,7 +547,7 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
     ),
     "LDAP": (
       <AccountItemRow name="LDAP" labelKey="general:LDAP">
-        <div className="space-y-2">
+        <div className="flex items-center gap-3">
           <Input value={user.ldap ?? ""} onChange={(e) => updateField("ldap", e.target.value)} />
           {account?.owner === "built-in" ? (
             <Button
@@ -988,24 +988,26 @@ export default function UserEditPage({ self }: { self?: boolean } = {}) {
     ),
     "Is forbidden": (
       <AccountItemRow name="Is forbidden" labelKey="user:Is forbidden">
-        <Switch
-          checked={!!user.isForbidden}
-          disabled={!isAdmin}
-          onCheckedChange={(v) => updateField("isForbidden", v)}
-        />
-        {account?.owner === "built-in" ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={mode === "add" || !user.email?.trim() || !user.ldap?.trim()}
-            onClick={() => openZimbraDialog("lock")}
-          >
-            {i18next.t(user.isForbidden ? "user:Lock LDAP account" : "user:Unlock LDAP account")}
-          </Button>
-        ) : null}
-        {user.pendingApproval ? (
-          <p className="mt-1 text-xs text-muted-foreground">{i18next.t("user:Waiting for approval, turn it off to approve the user")}</p>
-        ) : null}
+        <div className="flex items-center gap-3">
+          <Switch
+            checked={!!user.isForbidden}
+            disabled={!isAdmin}
+            onCheckedChange={(v) => updateField("isForbidden", v)}
+          />
+          {account?.owner === "built-in" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={mode === "add" || !user.email?.trim() || !user.ldap?.trim()}
+              onClick={() => openZimbraDialog("lock")}
+            >
+              {i18next.t(user.isForbidden ? "user:Lock LDAP account" : "user:Unlock LDAP account")}
+            </Button>
+          ) : null}
+          {user.pendingApproval ? (
+            <p className="mt-1 text-xs text-muted-foreground">{i18next.t("user:Waiting for approval, turn it off to approve the user")}</p>
+          ) : null}
+        </div>
       </AccountItemRow>
     ),
     "Is deleted": (
