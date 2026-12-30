@@ -180,6 +180,7 @@ export default function UserListPage({
     },
     nameColumn,
     dateColumn(),
+    textColumn({dataIndex: "id", title: i18next.t("general:ID"), searchable: true, width: 150}),
     textColumn({dataIndex: "displayName", title: i18next.t("general:Display name"), searchable: true, width: 150}),
     {
       dataIndex: "avatar",
